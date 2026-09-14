@@ -1,0 +1,157 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import path from 'node:path';
+
+// Bulk-preregistered bridge appservices, one pool per bridge type that
+// ships an "everyone on this homeserver is allowed" default in its own
+// upstream docs (confirmed for mautrix-discord/slack/whatsapp — see
+// docs/ADICIONAR-PONTE.md "Pool de pontes" for why: it lets adding a new
+// person to an ALREADY-INSTALLED bridge type cost nothing server-side,
+// without giving up the one-appservice-per-person isolation that keeps
+// each person's bridge running on their own machine, over their own
+// outbound IP to Discord/etc. — see the WIREGUARD.md rationale note this
+// mirrors).
+//
+// Each slot is keyed by the WireGuard IP suffix (2..N) the person already
+// owns via wireguard.js — reusing that stable, already-live-syncable
+// address instead of inventing a second identity/claim scheme. A slot's
+// `url` is fixed forever at generation time: whoever ends up with that
+// WireGuard IP is, by construction, whoever the slot belongs to. There is
+// deliberately no separate "claim"/"release" state to get out of sync with
+// wireguard.js's own bookkeeping.
+const BRIDGE_PORTS = { discord: 29334, slack: 29335, whatsapp: 29336 };
+const SUBNET_PREFIX = '10.10.0.';
+const INITIAL_POOL_SIZE = 100; // suffixes 2..101 — see docs/ADICIONAR-PONTE.md
+
+export class BridgePool {
+  constructor(dataDir) {
+    this.file = path.join(dataDir, 'bridge-pool.json');
+    this.pool = existsSync(this.file) ? JSON.parse(readFileSync(this.file, 'utf8')) : {};
+    let changed = false;
+    for (const bridgeType of Object.keys(BRIDGE_PORTS)) {
+      if (!this.pool[bridgeType]) this.pool[bridgeType] = {};
+      if (Object.keys(this.pool[bridgeType]).length === 0) {
+        this._generateRange(bridgeType, 2, INITIAL_POOL_SIZE + 1);
+        changed = true;
+      }
+    }
+    if (changed) this._save();
+  }
+
+  _save() {
+    writeFileSync(this.file, JSON.stringify(this.pool, null, 2), { mode: 0o600 });
+  }
+
+  // Idempotent per suffix — never regenerates (and so never invalidates)
+  // an existing slot's as_token/hs_token.
+  _generateRange(bridgeType, fromSuffix, toSuffix) {
+    const port = BRIDGE_PORTS[bridgeType];
+    for (let suffix = fromSuffix; suffix <= toSuffix; suffix++) {
+      if (this.pool[bridgeType][suffix]) continue;
+      const n = String(suffix).padStart(3, '0');
+      this.pool[bridgeType][suffix] = {
+        id: `${bridgeType}-slot-${n}`,
+        as_token: randomBytes(32).toString('hex'),
+        hs_token: randomBytes(32).toString('hex'),
+        usernameLocalpartRegex: `${bridgeType}_s${n}_.+`,
+        usernameTemplate: `${bridgeType}_s${n}_{{.}}`,
+        botUsername: `${bridgeType}bot_s${n}`,
+        url: `http://${SUBNET_PREFIX}${suffix}:${port}`,
+      };
+    }
+  }
+
+  bridgeTypes() {
+    return Object.keys(BRIDGE_PORTS);
+  }
+
+  capacity(bridgeType) {
+    return Object.keys(this.pool[bridgeType] || {}).length;
+  }
+
+  claimedCount(bridgeType) {
+    return Object.values(this.pool[bridgeType] || {}).filter((s) => s.claimedBy).length;
+  }
+
+  // Adds `count` more slots right after the current highest suffix — a
+  // rare, batch, admin-triggered operation (see /admin), not something
+  // that happens per person. Doesn't touch Synapse itself: still needs
+  // exportBundle()'s output applied by hand (docs/ADICIONAR-PONTE.md).
+  expand(bridgeType, count) {
+    const current = Object.keys(this.pool[bridgeType] || {}).map(Number);
+    const from = (current.length ? Math.max(...current) : 1) + 1;
+    const to = from + count - 1;
+    this._generateRange(bridgeType, from, to);
+    this._save();
+    return { from, to };
+  }
+
+  // A person's slot for a bridge type is simply whichever pre-generated
+  // entry matches their own WireGuard IP suffix — see the module comment.
+  getSlot(bridgeType, wireguardIp) {
+    const suffix = Number(wireguardIp.split('.').pop());
+    return this.pool[bridgeType]?.[suffix] || null;
+  }
+
+  markClaimed(bridgeType, wireguardIp, email) {
+    const suffix = Number(wireguardIp.split('.').pop());
+    const slot = this.pool[bridgeType]?.[suffix];
+    if (!slot) return;
+    slot.claimedBy = email;
+    slot.claimedAt = new Date().toISOString();
+    this._save();
+  }
+
+  // Remembers the private room bridge-login.js already opened between the
+  // slot's owner and the bot, so a later /status or /reply call reuses it
+  // instead of creating a new one each time (and so a fresh "start" can
+  // tell a stale room from a first-time one). `startedAt` anchors "only
+  // look at bot messages after this point" for that same reason.
+  setLoginSession(bridgeType, wireguardIp, { roomId, startedAt }) {
+    const suffix = Number(wireguardIp.split('.').pop());
+    const slot = this.pool[bridgeType]?.[suffix];
+    if (!slot) return;
+    slot.loginRoomId = roomId;
+    slot.loginStartedAt = startedAt;
+    this._save();
+  }
+
+  formatRegistrationYaml(slot) {
+    return `id: ${slot.id}
+url: ${slot.url}
+as_token: "${slot.as_token}"
+hs_token: "${slot.hs_token}"
+sender_localpart: ${slot.botUsername}
+namespaces:
+  users:
+    - exclusive: true
+      regex: '@${slot.usernameLocalpartRegex}:agorae\\.dedyn\\.io'
+  aliases: []
+  rooms: []
+rate_limited: false
+`;
+  }
+
+  // Everything the admin needs to apply a range to Synapse by hand — the
+  // registration.yaml files (concatenated, one marker line each) plus the
+  // vars.yml snippet for the two lists in
+  // inventory/host_vars/boule.agorae.dedyn.io/vars.yml. See
+  // docs/ADICIONAR-PONTE.md "Pool de pontes".
+  exportBundle(bridgeType, fromSuffix, toSuffix) {
+    const slots = [];
+    for (let suffix = fromSuffix; suffix <= toSuffix; suffix++) {
+      if (this.pool[bridgeType]?.[suffix]) slots.push({ suffix, slot: this.pool[bridgeType][suffix] });
+    }
+    const files = slots
+      .map(({ slot }) => `--- ${slot.id}.yaml ---\n${this.formatRegistrationYaml(slot)}`)
+      .join('\n');
+    const volumeLines = slots
+      .map(({ slot }) => `  - src: "/opt/external-bridges/${slot.id}.yaml"\n    dst: "/matrix-external-bridges/${slot.id}.yaml"\n    options: "ro"`)
+      .join('\n');
+    const appserviceLines = slots.map(({ slot }) => `  - "/matrix-external-bridges/${slot.id}.yaml"`).join('\n');
+    return {
+      files,
+      varsSnippet: `matrix_synapse_container_additional_volumes:\n${volumeLines}\n\nmatrix_synapse_app_service_config_files:\n${appserviceLines}`,
+    };
+  }
+}
