@@ -6,7 +6,7 @@
 import { randomBytes } from 'node:crypto';
 
 const {
-  MATRIX_HOMESERVER_URL, MATRIX_ADMIN_TOKEN,
+  MATRIX_HOMESERVER_URL, MATRIX_ADMIN_TOKEN, MATRIX_DOMAIN,
   MAS_URL, MAS_ADMIN_CLIENT_ID, MAS_ADMIN_CLIENT_SECRET,
 } = process.env;
 
@@ -19,15 +19,31 @@ async function adminFetch(pathname, options) {
 }
 
 // Matrix account provisioning (via MAS) only happens on first login, and the
-// localpart is user-suggested (see docs/GOOGLE-SSO.md), so the only
-// reliable way to find "the Matrix account for this email" is Synapse's own
-// threepid index rather than guessing a user id from the email.
+// localpart is user-suggested (see docs/GOOGLE-SSO.md), so this has to look
+// the account up rather than guess a user id from the email. Synapse's own
+// threepid index (the old way to do this) is NOT the right tool once MAS
+// owns authentication — confirmed live against this deployment, it's empty
+// even for real accounts created through Google/metroon SSO, since MAS never
+// mirrors emails into Synapse's legacy threepid table. MAS's own admin API
+// is the real source of truth instead: every SSO login leaves an
+// upstream_oauth_link whose `subject` is exactly the claim metroon issues as
+// `sub` (this deployment's metroon uses the email itself — confirmed against
+// a real link), so filtering by that finds the account MAS made for it.
 export async function findUserId(email) {
-  const res = await adminFetch(`/_synapse/admin/v1/threepid/email/users/${encodeURIComponent(email)}`, {});
-  if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`threepid lookup failed: ${res.status}`);
-  const body = await res.json();
-  return body.user_id || null;
+  const adminToken = await masAdminToken();
+  const headers = { Authorization: `Bearer ${adminToken}` };
+  const params = new URLSearchParams({ 'filter[subject]': email });
+  const linkRes = await fetch(`${MAS_URL}/api/admin/v1/upstream-oauth-links?${params}`, { headers });
+  if (!linkRes.ok) throw new Error(`upstream-oauth-link lookup failed: ${linkRes.status}`);
+  const { data: links } = await linkRes.json();
+  if (!links.length) return null; // no account linked to this email yet
+
+  const userRes = await fetch(`${MAS_URL}/api/admin/v1/users/${links[0].attributes.user_id}`, { headers });
+  if (!userRes.ok) throw new Error(`MAS user lookup failed: ${userRes.status}`);
+  const { data: user } = await userRes.json();
+  if (user.attributes.deactivated_at) return null; // deactivated — nothing to sync into
+
+  return `@${user.attributes.username}:${MATRIX_DOMAIN}`;
 }
 
 async function masAdminToken() {

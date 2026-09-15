@@ -124,13 +124,24 @@ ela é). Salvar ali faz duas coisas:
    de `email` — qualquer client que pedir `openid email profile` (todos
    pedem) consegue ler. É também assim que o MAS pega um nome de exibição
    pra uma conta Matrix nova.
-2. **Empurra a edição pro Matrix e Forgejo, best-effort**, pra quem já tem
-   conta em cada um (`matrix-sync.js`/`forgejo-sync.js`). Sem conta ainda,
-   ou serviço fora do ar: no-op silencioso (logado, não lançado) — salvar
-   seu próprio perfil aqui nunca depende de nenhum dos dois estar de pé.
-   Nenhum dos dois cria segredo novo: o lado Matrix usa uma conta admin
-   dedicada (`MATRIX_ADMIN_TOKEN`); o lado Forgejo reaproveita
-   `FORGEJO_ADMIN_USERNAME`/`_PASSWORD`.
+2. **Empurra a edição pro Matrix, Forgejo e praxis.md, best-effort**, pra
+   quem já tem conta em cada um (`matrix-sync.js`/`forgejo-sync.js`/
+   `praxis-sync.js`). Sem conta ainda, ou serviço fora do ar: no-op
+   silencioso (logado, não lançado) — salvar seu próprio perfil aqui nunca
+   depende de nenhum dos três estar de pé. Nenhum cria segredo novo: o lado
+   Matrix usa uma conta admin dedicada (`MATRIX_ADMIN_TOKEN`); o lado
+   Forgejo reaproveita `FORGEJO_ADMIN_USERNAME`/`_PASSWORD`; o lado
+   praxis.md chama seu próprio endpoint interno
+   (`POST /api/internal/profile-sync`), autenticado por um segredo
+   compartilhado (`PRAXIS_INTERNAL_SYNC_SECRET`).
+
+   Este é, deliberadamente, o **único** lugar onde essa edição é possível —
+   o deployment `agorae` bloqueia a edição local em cada um dos três (uma
+   flag do Synapse pro Matrix, um redirect no Traefik pro Forgejo, e um
+   guard no próprio código do praxis.md), já que nenhum dos três tem, por
+   si só, uma trava de configuração pronta pra isso. Ver "Profile editing
+   is locked to metroon" em `agorae/docs/METROON.md` pra como cada um
+   funciona — não é código deste repo, é configuração de deployment.
 
 Concretamente, o lado Matrix acha o user id do e-mail via threepid lookup
 do Synapse (nunca adivinha o localpart), impersona essa conta só pelo

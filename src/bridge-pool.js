@@ -129,6 +129,14 @@ namespaces:
   aliases: []
   rooms: []
 rate_limited: false
+# MSC2409 to-device push — without this Synapse never delivers the Olm/
+# Megolm key-sharing events this appservice needs, even though the bridge's
+# own config.yaml turns on encryption.appservice (bridgectl's
+# apply_house_style). Confirmed missing live on every already-issued pool
+# slot — this only fixes slots generated from here on; already-deployed
+# registration.yaml files on the server need the same line added by hand
+# and Synapse restarted (see docs/ADICIONAR-PONTE.md).
+de.sorunome.msc2409.push_ephemeral: true
 `;
   }
 
