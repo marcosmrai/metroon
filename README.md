@@ -29,6 +29,28 @@ Este projeto é deployado como parte do laboratório `agorae`
 ver `agorae/docs/METROON.md` para como isso funciona e quais variáveis de
 ambiente configurar em produção).
 
+## Por que um app próprio, em vez de algo pronto como authentik
+
+Uma versão anterior rodava [authentik](https://goauthentik.io/), um IdP
+completo e self-hosted. Funcionava, mas o custo do dia a dia era alto pro
+que era realmente necessário aqui: o modelo de objetos dele (flows,
+stages, policies, providers, applications, bindings) tem peças demais —
+até configurar via API significava perseguir uma cadeia de bugs quase
+certos (redirect URI duplicada, `grant_types` vazio, uma policy lendo a
+chave errada do contexto) antes de um único login funcionar de ponta a
+ponta.
+
+O requisito real é bem menor: login com Google, uma lista de e-mails
+editável por um admin, e um **provedor** OIDC/OAuth2 de verdade que outros
+serviços possam autenticar contra (o que descarta um simples forward-auth
+gate). A biblioteca [oidc-provider](https://github.com/panva/node-oidc-provider)
+já implementa a metade correta-pro-protocolo disso
+(authorization/token/userinfo/JWKS/discovery) — o mesmo motor usado por
+outros sistemas de identidade em produção — então a parte custom é só as
+duas peças específicas deste laboratório: uma tela de login que já manda
+pro Google, e uma página de administração da allowlist. Sem banco de
+dados, sem grafo de flow/policy pra montar.
+
 ## Rodando localmente
 
 ```bash
@@ -62,6 +84,184 @@ faz nada silenciosamente se sua variável não estiver definida.
 | `MAS_URL` / `MAS_ADMIN_CLIENT_ID` / `MAS_ADMIN_CLIENT_SECRET` | não | impersonação via MAS (login de pontes em `/propylaia`) — ver `src/matrix-sync.js` |
 | `FORGEJO_URL` / `FORGEJO_ADMIN_USERNAME` / `FORGEJO_ADMIN_PASSWORD` | não | sincronização de perfil com o Forgejo |
 | `PRAXIS_URL` / `PRAXIS_INTERNAL_SYNC_SECRET` | não | sincronização de perfil com o praxis.md |
+
+## Como funciona
+
+### Rotas principais
+
+- `GET /` — página geral. Deslogado, é só um botão "entrar"; logado,
+  mostra quem você é, links pros serviços, e (só pro admin) um link pra
+  `/admin`.
+- `GET /login` — ponto de entrada de login (usado por `/` e `/admin`):
+  manda pro Google, e no sucesso grava um cookie de sessão assinado
+  (`metroon.session`, **30 dias**) pra qualquer e-mail permitido.
+- `GET /profile` (POST pra salvar) — o único lugar pra editar nome e foto,
+  ver "O terminal de perfil" abaixo.
+- `GET /interaction/:uid` — onde o oidc-provider manda o navegador quando
+  qualquer client (ex.: Forgejo) começa um login. Com um
+  `metroon.session` válido, a interação termina **na hora** — é isso que
+  faz logar num segundo app parecer "já estou logado", sem novo prompt do
+  Google. Sem sessão, manda pro Google igual `/login`.
+- `GET /google/callback` — troca o código do Google, lê o e-mail do
+  userinfo, confere na allowlist (o e-mail admin sempre entra), grava
+  `metroon.session`, depois termina a interação OIDC ou volta pra onde
+  pediu `/login`.
+- `GET /admin` — travado só em `metroon.session` batendo com
+  `ADMIN_EMAIL` (senão redireciona pra `/login`). Formulários HTML simples
+  adicionam/removem e-mails da allowlist.
+- A allowlist em si fica em `allowlist.enc`, criptografada AES-256-GCM sob
+  `ALLOWLIST_KEY` — nunca em texto puro.
+
+### O terminal de perfil
+
+`/profile` é o único lugar pra definir nome e foto — guardados como um
+registro JSON simples + um arquivo de imagem por e-mail (não criptografado
+como a allowlist; nome e foto não são o segredo de controle de acesso que
+ela é). Salvar ali faz duas coisas:
+
+1. **Expõe como claims OIDC.** O escopo `profile` do metroon passa a
+   devolver `name`/`picture` (uma URL de volta pra `/avatar/<email>`) junto
+   de `email` — qualquer client que pedir `openid email profile` (todos
+   pedem) consegue ler. É também assim que o MAS pega um nome de exibição
+   pra uma conta Matrix nova.
+2. **Empurra a edição pro Matrix e Forgejo, best-effort**, pra quem já tem
+   conta em cada um (`matrix-sync.js`/`forgejo-sync.js`). Sem conta ainda,
+   ou serviço fora do ar: no-op silencioso (logado, não lançado) — salvar
+   seu próprio perfil aqui nunca depende de nenhum dos dois estar de pé.
+   Nenhum dos dois cria segredo novo: o lado Matrix usa uma conta admin
+   dedicada (`MATRIX_ADMIN_TOKEN`); o lado Forgejo reaproveita
+   `FORGEJO_ADMIN_USERNAME`/`_PASSWORD`.
+
+Concretamente, o lado Matrix acha o user id do e-mail via threepid lookup
+do Synapse (nunca adivinha o localpart), impersona essa conta só pelo
+tempo de subir o avatar novo, e ajusta `displayname`/`avatar_url` via API
+admin. O lado Forgejo chama `PATCH /api/v1/user/settings?sudo=<username>`
+(não o endpoint admin de editar usuário — esse exige `login_name`/
+`source_id` sem jeito confiável de ler os valores atuais de volta, então
+errar um dos dois arrisca reatribuir a fonte de login sem querer) e
+`POST /api/v1/user/avatar` do mesmo jeito.
+
+### Signup links — deixar alguém entrar sem já saber o e-mail dele
+
+Sem isso, a única forma de entrar na allowlist era um admin já sabendo o
+e-mail de alguém e digitando em `/admin`. Signup links (também geridos por
+`/admin`) invertem isso: o admin gera um link (com número máximo de usos e
+validade — 1 uso/24h por padrão), passa pra pessoa, e ela mesma se
+cadastra — mas nunca automaticamente:
+
+1. O link (`/signup/<token>`) leva a "Continuar com Google" — mesmo OAuth
+   do resto do metroon, mas pousando num cookie **separado e efêmero**
+   (`metroon.signup-verified`), nunca `metroon.session`. Terminar o login
+   do Google por um signup link só prova "essa conta Google é real" — não
+   dá acesso sozinho, por construção.
+2. Verificada, a pessoa preenche nome completo e o username Matrix
+   desejado, e envia — vira um **pedido pendente** (visível em `/admin`),
+   consumindo um uso do link.
+3. Um admin revisa ali e clica **aprovar** (o único gatilho real de
+   `allowlist.add`) ou **rejeitar**. Aprovar também semeia o nome de
+   exibição do perfil metroon a partir do que a pessoa digitou.
+
+O username pedido fica só como referência do admin — não é wired em
+nenhum provisionamento de conta Matrix/MAS; os próprios `claims_imports`
+do MAS já deixam a pessoa confirmar/editar o localpart no primeiro login
+de verdade.
+
+### propylaia — três peças independentes
+
+`/propylaia` (`renderPropylaia` em `server.js`) reúne três coisas, cada
+uma usável sozinha, todas atrás de login (bounce pra
+`/login?next=/propylaia` se deslogado):
+
+1. **Registro de peer WireGuard** (`wireguard.js`, classe
+   `WireguardPeers`) — dá a cada e-mail permitido um IP auto-atribuído do
+   `10.10.0.0/24` na primeira vez que abre `/propylaia` (só `.1`, o
+   servidor, é reservado), e deixa colar a própria chave pública WireGuard
+   num formulário. `POST /propylaia/key` também chama `syncPeerToHost`,
+   que fala com o daemon **wireguard-helper** (fora deste repo, ver
+   `agorae/roles/wireguard`) por um socket Unix — esse daemon é quem
+   realmente adiciona o bloco `[Peer]` no `wg0.conf` do servidor e roda
+   `wg syncconf`, na hora, sem passo de admin no meio.
+2. **Reivindicação de slot do pool de pontes** (Discord/Slack/WhatsApp,
+   `bridge-pool.js`) — cada slot é permanentemente atrelado ao sufixo do
+   IP WireGuard que a pessoa já tem (`getSlot`), sem etapa separada de
+   "reservar"/"liberar" — por design, pra não dessincronizar do que
+   `wireguard.js` já sabe. `bridgectl setup <ponte>` busca isso sozinho
+   via `GET /api/bridge-pool/:bridgeType`, autenticado pelo token de API
+   do propylaia. Qualquer ponte fora do pool (Telegram, Signal, ...) usa
+   em vez disso o formulário "Registrar ponte no servidor"
+   (`bridge-requests.js`) — vira um pedido pendente em `/admin`, revisado
+   manualmente (ver `agorae/docs/ADICIONAR-PONTE.md` pro porquê).
+3. **Login web das pontes** (Discord/Slack/WhatsApp, `bridge-login.js`) —
+   conectar a própria conta do Discord/Slack/WhatsApp na ponte sem abrir o
+   Element. Reaproveita a impersonação Matrix de curta duração que o
+   terminal de perfil já usa:
+   1. Acha (ou cria) a sala 1:1 privada entre a pessoa e o bot da própria
+      ponte (resolvido via `bridgePool.getSlot`). `ensureLoginRoom` espera
+      o evento `m.room.member` do bot antes de mandar qualquer comando
+      (evita corrida com o join assíncrono do bot), e reconfirma que
+      **os dois** (bot e pessoa) ainda estão numa sala já cacheada antes
+      de reusá-la — alguém que saiu da sala não volta sozinho.
+   2. Manda o comando de login da própria ponte como se a pessoa tivesse
+      digitado (`login-qr` Discord, `login qr` WhatsApp, `login app`
+      Slack) — confirmado no código-fonte de cada ponte: as três ainda
+      respondem a essa interface de comando por chat mesmo onde existe uma
+      API HTTP de provisionamento mais nova (WhatsApp/Slack, framework
+      `bridgev2`) — um mecanismo só, cobrindo as três.
+   3. Faz poll da sala pela resposta do bot — um evento `m.image` (o QR,
+      baixado via `/propylaia/bridge-login-media`) ou texto simples (os
+      dois tokens do Slack, respondidos via
+      `POST /propylaia/bridge-login/:bridgeType/reply`).
+   4. `GET /propylaia/bridge-login/:bridgeType/status` é o que a página
+      faz poll a cada ~2s pra renderizar QR/prompt e detectar "logado".
+   5. O token de impersonação é de curta duração e revogado logo depois
+      de usado — nada aqui é uma credencial permanente.
+
+   Como a mensagem é mandada **como a própria conta da pessoa**
+   (impersonação, não uma terceira identidade), isso não precisa de
+   nenhuma concessão extra em `bridge.permissions` além da que
+   `apply_pool_config` (no `bridgectl`) já escreve pro dono do slot.
+
+   **Limitações conhecidas**: não existe comando de chat pra reimportar
+   guilds do Discord ou portais de DM que a pessoa já saiu no Matrix — o
+   próprio código-fonte das pontes só reconvida na criação do portal,
+   nunca numa reconexão — então alguém que sai de uma sala bridgeada
+   precisa esperar uma mensagem nova chegar (o que ainda não reconvida pra
+   um portal de DM já existente) ou pedir pra um admin forçar o rejoin
+   pela API admin do homeserver. Também: o space "geral" do Discord
+   ("Discord", que agrupa tudo) não tem opção de configuração pra
+   desativar — é fixo no binário da própria ponte; só Slack/WhatsApp
+   suportam isso (`bridge.personal_filtering_spaces: false`, aplicado
+   automaticamente pelo `bridgectl setup` — ver o README do
+   [mautrix-bridge](https://github.com/recod-ai/mautrix-bridge)).
+
+### Adicionando uma rota nova ao app
+
+Rotas customizadas vivem em `provider.app` (`server.js`), não num
+segundo app Koa envolvendo `provider.callback()` — isso é um handler
+Node-padrão `(req, res)`, não middleware Koa, então montar via `app.use()`
+dentro de um segundo app Koa quebra silenciosamente.
+
+Se uma rota nova precisa de corpo de requisição parseado, escope o
+`bodyParser()` só a essa rota (`router.post('/algo', bodyParser(), handler)`),
+nunca `app.use(bodyParser())` global. `@koa/bodyparser` trata
+`ctx.req.closed` como "cliente já desconectou, não parseia" — mas isso é
+`true` pra praticamente qualquer POST pequeno que já chegou por completo
+quando o middleware roda, não só requisições realmente abortadas. Montado
+globalmente, isso já deu 499 silencioso no próprio `POST /token` do
+oidc-provider (bug real, já corrigido) — escopar por rota evita isso de
+vez.
+
+### Integrando um novo client OIDC com login de um clique
+
+A maioria dos apps com fonte de login OIDC ainda mostra a própria tela de
+login com um botão "Entrar com metroon", em vez de já pular direto pro
+metroon — isso é UI do próprio app, não algo que o metroon controla. Onde
+uma experiência de um clique importa (ícones de serviço numa página
+inicial, a própria lista de serviços do metroon), aponte direto pra rota
+de início do OAuth2 do app em vez da homepage dele (a mesma URL que o
+próprio botão "Entrar com metroon" do app usa) — isso pula a página
+intermediária inteira: com sessão do metroon já ativa, entra direto; sem
+sessão, já manda pro Google.
 
 ## Estrutura do código (`src/`)
 
