@@ -10,13 +10,18 @@ import { syncPraxisProfile } from './praxis-sync.js';
 import { googleAuthUrl, googleExchangeCode } from './google.js';
 import { loadOrCreateJwks } from './jwks.js';
 import { escapeHtml, layout } from './layout.js';
-import { syncMatrixProfile, findUserId, impersonate } from './matrix-sync.js';
+import { syncMatrixProfile, findUserId } from './matrix-sync.js';
 import { Profiles } from './profiles.js';
 import { SignupRequests } from './signup.js';
 import { WireguardPeers, isValidWireguardPublicKey, syncPeerToHost } from './wireguard.js';
-import { BridgeRequests, looksLikeRegistrationYaml, extractBridgeId } from './bridge-requests.js';
 import { BridgePool } from './bridge-pool.js';
-import { LOGIN_COMMANDS, ensureLoginRoom, sendMessage, latestBotMessage, downloadMedia } from './bridge-login.js';
+
+// The literal command each bridge type's bot understands to kick off its own
+// login flow — sent by hand in the bot's own chat, not automated by metroon
+// (see renderPropylaia's "Conecte sua conta" step: no server-side
+// impersonation is used for this anymore, on purpose — the student talks to
+// their own bot directly, in their own Matrix client).
+const LOGIN_COMMANDS = { discord: 'login-qr', whatsapp: 'login qr', slack: 'login token' };
 
 const {
   ISSUER,
@@ -40,7 +45,6 @@ const allowlist = new Allowlist(`${DATA_DIR}/allowlist.enc`, ALLOWLIST_KEY);
 const profiles = new Profiles(DATA_DIR);
 const signups = new SignupRequests(DATA_DIR);
 const wireguardPeers = new WireguardPeers(DATA_DIR);
-const bridgeRequests = new BridgeRequests(DATA_DIR);
 const bridgePool = new BridgePool(DATA_DIR);
 const GOOGLE_REDIRECT_URI = `${ISSUER}/google/callback`;
 const adminEmailLower = ADMIN_EMAIL.toLowerCase();
@@ -135,10 +139,6 @@ function getSignupVerified(ctx) {
 
 function signupStatusLabel(status) {
   return { active: 'ativo', expired: 'expirado', exhausted: 'esgotado', revoked: 'revogado', not_found: 'inválido' }[status] || status;
-}
-
-function bridgeStatusLabel(status) {
-  return { pending: 'pendente', approved: 'instalado', rejected: 'rejeitado' }[status] || status;
 }
 
 function isAllowed(email) {
@@ -284,20 +284,6 @@ function renderAdmin(ctx) {
       </span>
     </li>`).join('');
 
-  const bridgeRows = bridgeRequests.list('pending').map((r) => `
-    <li>
-      <span><strong>${escapeHtml(r.bridgeId || '(sem id)')}</strong> — <span class="muted">${escapeHtml(r.email)}</span></span>
-      <span>
-        <a class="btn-outline" href="/admin/bridge-requests/${r.id}/raw" style="padding:4px 12px;font-size:12px">baixar yaml</a>
-        <form method="post" action="/admin/bridge-requests/${r.id}/approve" style="display:inline">
-          <button type="submit" class="btn-primary">instalado</button>
-        </form>
-        <form method="post" action="/admin/bridge-requests/${r.id}/reject" style="display:inline">
-          <button type="submit">rejeitar</button>
-        </form>
-      </span>
-    </li>`).join('');
-
   ctx.type = 'html';
   ctx.body = layout('metroon admin', `
     <h1>Allowlist</h1>
@@ -334,11 +320,6 @@ function renderAdmin(ctx) {
       <p class="muted">Discord/Slack/WhatsApp já vêm pré-registrados em lote — <code>bridgectl</code> busca as credenciais sozinho (ver docs/ADICIONAR-PONTE.md "Pool de pontes"), sem passar por aprovação aqui. "baixar lote atual" gera o <code>registration.yaml</code> de cada slot já gerado + o trecho de <code>vars.yml</code> — precisa disso aplicado no servidor (copiar os arquivos + rodar o ansible, uma vez só) antes que os slots realmente funcionem no Synapse. "expandir" só gera mais slots aqui; ainda precisa baixar o lote de novo e aplicar.</p>
       <ul class="allowlist">${poolRows}</ul>
     </div>
-    <div class="card">
-      <h2>Pedidos de registro de ponte (propylaia)</h2>
-      <p class="muted">Só para pontes fora do pool acima (sem um default "todo mundo pode usar" documentado, ex.: Teams). Vem do formulário em <code>/propylaia</code> — "baixar yaml" pega o <code>registration.yaml</code> pra seguir docs/ADICIONAR-PONTE.md. "instalado" só marca o pedido como resolvido depois que você fizer isso à mão; nada aqui mexe no Synapse sozinho.</p>
-      <ul class="allowlist">${bridgeRows || '<li class="muted">nenhum pedido pendente</li>'}</ul>
-    </div>
     <a class="btn-outline" href="/">← voltar</a>
   `);
 }
@@ -357,6 +338,7 @@ const WIREGUARD_SERVER_PUBKEY = 'SKBuKOiVVewnu7v5urhQR16RLOpzamcX2+onMV3v8A0=';
 const WIREGUARD_SERVER_VPN_IP = '10.10.0.1';
 const SYNAPSE_URL = 'https://boule.agorae.dedyn.io';
 const MATRIX_DOMAIN = 'agorae.dedyn.io';
+const ELEMENT_URL = 'https://stoa.agorae.dedyn.io';
 
 function renderPropylaia(ctx) {
   const email = sessionEmail(ctx);
@@ -366,13 +348,174 @@ function renderPropylaia(ctx) {
   }
   const peer = wireguardPeers.ensure(email);
   const syncError = typeof ctx.query.sync_error === 'string' ? ctx.query.sync_error : null;
-  const bridgeSubmitted = ctx.query.bridge_submitted === '1';
-  const myBridgeRequests = bridgeRequests.listForEmail(email);
-  const myBridgeRows = myBridgeRequests.length ? `
-    <ul class="allowlist" style="margin-top:12px">${myBridgeRequests.map((r) => `
-      <li><span>${escapeHtml(r.bridgeId || '(sem id)')}</span> <span class="badge${r.status === 'approved' ? ' badge-success' : ''}">${bridgeStatusLabel(r.status)}</span></li>
-    `).join('')}</ul>
-  ` : '';
+
+  // Per-app extra guidance, appended after the common "open chat + send
+  // this command" guide. Only real per-service particularities — Discord
+  // needs a second round of commands to actually bridge a guild, and Slack's
+  // bot can fall back to asking for a token instead of showing a link.
+  const BRIDGE_EXTRA_GUIDE = {
+    discord: `
+      <p style="margin-top:14px">Isso só loga sua conta — nenhum servidor (guild) é trazido pro Matrix ainda. Na mesma conversa, envie:</p>
+      <pre><code>guilds status</code></pre>
+      <p>Ele lista seus servidores com o ID de cada um. Pra trazer um pro Matrix:</p>
+      <pre><code>guilds bridge &lt;id&gt;</code></pre>
+      <p class="muted">Repita pra cada servidor que quiser. <code>guilds unbridge &lt;id&gt;</code> desfaz.</p>
+    `,
+    whatsapp: `
+      <p style="margin-top:14px">Ele responde com um QR code (imagem). No celular: WhatsApp → <strong>Aparelhos conectados</strong> → <strong>Conectar um aparelho</strong> → aponte a câmera pra imagem que apareceu no Element.</p>
+    `,
+    slack: `
+      <p style="margin-top:14px">O bot vai pedir dois valores em vez de um link — puxados de uma aba do Slack já aberta e logada no navegador, sem criar nada no Slack e sem senha aqui:</p>
+      <p><strong>auth_token</strong> (começa com <code>xoxc-</code>) — com o Slack aberto e logado, abra o Console do DevTools (F12) e rode:</p>
+      <pre><code>JSON.parse(localStorage.localConfig_v2).teams[document.location.pathname.match(/^\\/client\\/([A-Z0-9]+)/)[1]].token</code></pre>
+      <p><strong>cookie_token</strong> (começa com <code>xoxd-</code>) — esse cookie é <code>httpOnly</code>, o console não alcança: DevTools → aba <strong>Application</strong> (ou "Armazenamento") → <strong>Cookies</strong> → domínio do Slack → ache a linha <code>d</code> → copie o valor.</p>
+      <p>Junte os dois e mande pro bot:</p>
+      <pre><code>{"auth_token":"xoxc-...","cookie_token":"xoxd-..."}</code></pre>
+      <p class="muted">Alternativa sem caçar nada na mão: aba <strong>Network</strong> do DevTools, faça qualquer ação no Slack (troque de canal, mande uma mensagem) pra aparecer uma requisição pra <code>slack.com/api/...</code>, clique com o botão direito nela → <strong>Copy</strong> → <strong>Copy as cURL</strong>, e cole o comando inteiro como resposta — ele extrai os dois valores sozinho, cookie incluso.</p>
+    `,
+  };
+
+  // No server-side impersonation here on purpose: the button below is a
+  // plain matrix.to link the browser opens in the student's OWN Matrix
+  // client (whichever one is registered for that URI, e.g. Element), and
+  // the login command is something the student types themselves, as
+  // themselves — metroon never acts on their behalf or holds a token for
+  // this. Each bot is looked up straight from the local pool file, keyed by
+  // the student's own WireGuard IP — no Matrix call needed to show this.
+  const bridgeLoginStep = `
+    <p class="muted">Cada ponte tem seu próprio bot — só você fala com ele.</p>
+    <div class="tabs">
+      ${['discord', 'whatsapp', 'slack'].map((t, i) => `<button type="button" class="tab-btn${i === 0 ? ' active' : ''}" data-tab="${t}">${t}</button>`).join('')}
+    </div>
+    ${['discord', 'whatsapp', 'slack'].map((t, i) => {
+      const slot = bridgePool.getSlot(t, peer.ip);
+      const botMxid = slot ? `@${slot.botUsername}:${MATRIX_DOMAIN}` : null;
+      return `
+      <div class="tab-panel${i === 0 ? ' active' : ''}" data-tab-panel="${t}">
+        ${botMxid ? `
+        <div class="copy-row">
+          <span class="muted">Bot desta ponte</span>
+          <code>${escapeHtml(botMxid)}</code>
+          <button type="button" class="btn-outline copy-btn" data-copy="${escapeHtml(botMxid)}">Copiar</button>
+        </div>
+        <a class="btn-primary" style="margin-top:12px" href="${ELEMENT_URL}/#/user/${encodeURIComponent(botMxid)}" target="_blank" rel="noopener">Abrir bot no stoa</a>
+        <p class="muted" style="margin-top:6px">Abre o perfil do bot direto no stoa (o Element deste servidor, não app.element.io) — clique em "Enviar mensagem" lá pra abrir a conversa.</p>
+        <p style="margin-top:14px">Envie esta mensagem pra ele:</p>
+        <div class="copy-row">
+          <code>${escapeHtml(LOGIN_COMMANDS[t])}</code>
+          <button type="button" class="btn-outline copy-btn" data-copy="${escapeHtml(LOGIN_COMMANDS[t])}">Copiar</button>
+        </div>
+        <p class="muted" style="margin-top:6px">${t === 'slack' ? 'Ele vai pedir os dois valores explicados abaixo — sem link, sem senha aqui.' : `Ele responde com um link (ou QR code) pra você autorizar direto no ${t === 'discord' ? 'Discord' : 'WhatsApp'} — sem digitar senha aqui.`}</p>
+        ${t !== 'slack' ? `
+        <div style="margin-top:14px">
+          <button type="button" class="btn-outline qr-btn" data-bridge="${t}">Ver QR code aqui</button>
+          <p class="muted" style="margin-top:4px">Alternativa caso a imagem apareça quebrada no Element (bug conhecido do bridge, não do Element).</p>
+          <div class="qr-preview-wrap" data-bridge="${t}" style="margin-top:10px"></div>
+        </div>
+        ` : ''}
+        ${BRIDGE_EXTRA_GUIDE[t]}
+        ` : `<p class="muted">Rode <code>bridgectl setup ${t}</code> primeiro — ele ainda não tem um slot reservado do pool pra essa ponte.</p>`}
+      </div>
+    `;
+    }).join('')}
+  `;
+
+  const WIZARD_STEPS = [
+    {
+      title: 'Configurar VPN',
+      body: `
+        <p>Instale as dependências e o <a href="${BRIDGE_REPO_URL}">bridgectl</a> (precisa de sessão gráfica — ele guarda os segredos no chaveiro do GNOME/KDE):</p>
+        <pre><code>sudo pacman -S python-keyring gnome-keyring wireguard-tools networkmanager   # Arch; noutras distros: pip install --user keyring
+./install.sh</code></pre>
+
+        <p style="margin-top:16px" class="muted">O metroon já reservou um IP fixo pra você nesta VPN:</p>
+        <div class="copy-row">
+          <span class="muted">Seu IP na VPN</span>
+          <code>${peer.ip}</code>
+          <button type="button" class="btn-outline copy-btn" data-copy="${peer.ip}">Copiar</button>
+        </div>
+
+        <p style="margin-top:16px">Rode o comando a seguir pra pegar sua chave pública:</p>
+        <div class="copy-row">
+          <code>wg pubkey</code>
+          <button type="button" class="btn-outline copy-btn" data-copy="wg pubkey">Copiar</button>
+        </div>
+
+        <form method="post" action="/propylaia/key" style="margin-top:16px">
+          <label>Sua chave pública WireGuard
+            <input type="text" name="public_key" value="${escapeHtml(peer.publicKey || '')}" placeholder="ex.: 4NnP...xyzABCDEFGHIJKLMNOPQRSTUVWXYZabcdef1234=" required>
+          </label>
+          <button type="submit" class="btn-primary">${peer.publicKey ? 'Atualizar chave' : 'Registrar chave'}</button>
+        </form>
+        ${peer.publicKey && !syncError ? '<p class="muted" style="margin-top:8px"><span class="badge badge-success">ativa</span> assim que enviar, ela já é liberada no servidor automaticamente, sem precisar de um administrador no meio do caminho.</p>' : ''}
+
+        <p style="margin-top:16px">Configure o peer deste servidor uma única vez (o <code>bridgectl</code> grava isso e não pergunta de novo):</p>
+        <pre><code>bridgectl vpn-init</code></pre>
+        <p>Responda com:</p>
+        <pre><code>Chave pública do servidor: ${WIREGUARD_SERVER_PUBKEY}
+Endereço do servidor: ${WIREGUARD_ENDPOINT}
+IP do servidor na VPN: ${WIREGUARD_SERVER_VPN_IP}
+Token de API (propylaia): ${peer.apiToken}</code></pre>
+        <p>Gere sua chave e conecte — a privada nunca sai da sua máquina, nunca toca disco fora de um arquivo temporário que o próprio comando apaga, e é movida pro chaveiro do sistema (não fica em <code>/etc/wireguard</code>):</p>
+        <pre><code>bridgectl vpn</code></pre>
+        <p>Ele mostra sua chave pública e para, esperando você confirmar. Cole essa chave no campo acima, envie, e só então responda "s" no terminal — ele importa a conexão no NetworkManager e já sobe o túnel sozinho. Isso é feito uma vez só, não por ponte — a conexão fica disponível no painel de rede do seu sistema igual uma VPN comum (aparece como "bridgectl-vpn"), e trocar de rede/Wi-Fi não a derruba.</p>
+      `,
+      verify: `
+        <p>Pra confirmar a conexão, rode este comando:</p>
+        <div class="copy-row">
+          <code>ping ${WIREGUARD_SERVER_VPN_IP}</code>
+          <button type="button" class="btn-outline copy-btn" data-copy="ping ${WIREGUARD_SERVER_VPN_IP}">Copiar</button>
+        </div>
+      `,
+    },
+    {
+      title: 'Configure o servidor',
+      body: `
+        <p>Rode <code>bridgectl init</code> uma vez — ele pergunta o domínio do Synapse (<code>agorae.dedyn.io</code>), o endereço público HTTPS dele (<code>${SYNAPSE_URL}</code>), <strong>seu IP nesta VPN</strong> (o do passo anterior, <code>${peer.ip}</code>) e seu Matrix ID.</p>
+      `,
+      verify: `<p>Rode <code>bridgectl init</code> de novo — se mostrar os dados que você acabou de digitar (em vez de perguntar tudo de novo), foi salvo.</p>`,
+    },
+    {
+      title: 'Configure sua ponte e conecte sua conta',
+      body: `
+        <p>Para <strong>Discord, Slack ou WhatsApp</strong>, rode <code>bridgectl setup &lt;ponte&gt;</code> — já vêm pré-registrados no Synapse em lote, então isso busca sozinho suas credenciais reais (usando o token de API do passo 1) e não pede mais nada: sem "reveal", sem esperar aprovação. Pra qualquer outra ponte (ex.: Telegram, Signal, Teams), <code>setup</code> gera um registro novo do zero e o passo de registrar no servidor (mais abaixo, fora deste assistente) ainda se aplica.</p>
+        <p class="muted">No Slack especificamente, o login é por <strong>token</strong> (<code>xoxc</code>/<code>xoxd</code> caçados no DevTools do navegador) — veja o passo a passo completo logo abaixo, na aba Slack.</p>
+        <p>Ligue o serviço e acompanhe o log:</p>
+        <pre><code>systemctl --user enable --now mautrix-bridge@&lt;ponte&gt;
+journalctl --user -u mautrix-bridge@&lt;ponte&gt; -f</code></pre>
+        <p class="muted" style="margin-top:14px">Antes de ir com tudo pro stoa de verdade, o <code>docs/TESTING.md</code> do bridgectl tem um passo a passo pra validar cada peça isolada.</p>
+        <div class="verify-box" style="margin-top:16px">
+          <strong>Como confirmar que funcionou</strong>
+          <p>Acompanhe o <code>journalctl</code> acima por alguns segundos — se não aparecer nenhum <code>ERR</code> logo de cara e o processo continuar rodando, a ponte subiu.</p>
+        </div>
+
+        <h3 style="margin:24px 0 8px;font-size:14px">Conecte sua conta</h3>
+        ${bridgeLoginStep}
+      `,
+      verify: null,
+    },
+    {
+      title: 'Double puppeting',
+      body: `
+        <p class="muted">Opcional, mas recomendado. Sem isso, quando você manda uma mensagem de verdade pelo Discord/Slack/WhatsApp, ela aparece no Matrix vinda de um "fantasma" da ponte (algo como <code>@discord_seuvoce:agorae.dedyn.io</code>) — não da sua conta, como se fosse outra pessoa falando.</p>
+        <p>Isso resolve: você dá pra ponte um token de acesso da <strong>sua própria</strong> conta Matrix, e ela passa a mandar suas mensagens como você mesmo.</p>
+        <p>Gere um token <strong>dedicado</strong> pra isso — não reaproveite o token da sua sessão atual do Element, usar o mesmo em dois lugares causa problema de sincronização de chave de criptografia. Como o login aqui é só por Google (sem senha), a forma de conseguir um token dedicado é abrir uma sessão nova e separada:</p>
+        <ol style="margin:8px 0 0 20px; padding:0">
+          <li>Abra uma aba anônima/privada do navegador (ou outro navegador) em <code>${ELEMENT_URL}</code> e faça login normalmente pelo Google.</li>
+          <li>Nessa sessão nova: <strong>Configurações</strong> (engrenagem) → <strong>Ajuda e sobre</strong> → role até <strong>Avançado</strong> → <strong>Access Token</strong> → clique pra revelar e copie o valor.</li>
+          <li>Feche a aba <strong>sem clicar em sair/logout</strong> — deslogar invalida o token. Só fechar já basta, a sessão fica parada, só sendo usada pela ponte.</li>
+        </ol>
+        <p class="muted" style="margin-top:8px">Repita esse processo pra cada ponte (um token dedicado por ponte, ex.: uma sessão só pro Discord, outra só pro Slack).</p>
+        <p>Mande este comando na sala onde você já conversa com o bot da sua ponte:</p>
+        <pre><code>login-matrix &lt;access_token&gt;</code></pre>
+        <p class="muted">Não precisa guardar esse token em lugar nenhum depois de mandar — a própria ponte já fica com ele. Se ele for revogado ou você perder o registro dele, sem problema: gere outro com o comando acima e rode <code>login-matrix</code> de novo, nada mais quebra. Não existe (nem precisa existir) um cofre separado pra isso — veja <code>docs/SERVIDOR.md</code> ("Double puppeting") pra mais detalhes e a variante automática.</p>
+      `,
+      verify: `<p>Mande uma mensagem por conta própria (pelo app oficial do Discord/Slack/WhatsApp) e veja se ela aparece no Element como <strong>você</strong>, não como um fantasma da ponte.</p>`,
+    },
+  ];
+
+  const allSteps = WIZARD_STEPS;
+
   ctx.type = 'html';
   ctx.body = layout('propylaia', `
     <h1>propylaia</h1>
@@ -384,156 +527,105 @@ function renderPropylaia(ctx) {
 
     ${syncError ? `<div class="callout-warning"><p><strong>Chave salva, mas não conseguimos aplicá-la no servidor agora:</strong> ${escapeHtml(syncError)}. Tente enviar de novo em instantes ou avise ${escapeHtml(ADMIN_EMAIL)}.</p></div>` : ''}
 
-    <div class="card">
-      <h2>Sua conexão VPN</h2>
-      <p class="muted">O metroon já reservou um IP fixo pra você nesta VPN — <strong>${peer.ip}</strong>. Cole sua chave pública WireGuard abaixo (a que sai de <code>wg pubkey</code>) — assim que enviar, ela já é liberada no servidor automaticamente, sem precisar de um administrador no meio do caminho.</p>
-      <form method="post" action="/propylaia/key">
-        <label>Sua chave pública WireGuard
-          <input type="text" name="public_key" value="${escapeHtml(peer.publicKey || '')}" placeholder="ex.: 4NnP...xyzABCDEFGHIJKLMNOPQRSTUVWXYZabcdef1234=" required>
-        </label>
-        <button type="submit" class="btn-primary">${peer.publicKey ? 'Atualizar chave' : 'Registrar chave'}</button>
-      </form>
-      ${peer.publicKey && !syncError ? '<p class="muted" style="margin-top:8px"><span class="badge badge-success">ativa</span> seu túnel já deve funcionar — teste com o passo de ping abaixo.</p>' : ''}
-      <p class="muted" style="margin-top:8px">Seu token de API (separado da chave WireGuard acima) — <code>bridgectl vpn-init</code> vai pedir isso pra buscar sozinho as credenciais de Discord/Slack/WhatsApp: <code>${peer.apiToken}</code></p>
-    </div>
+    <div class="wizard">
+      <div class="wizard-progress">
+        ${allSteps.map((s, i) => `${i > 0 ? '<span class="sep"></span>' : ''}<button type="button" class="wizard-dot" data-goto="${i}" title="${escapeHtml(s.title)}"><span class="dot">${i + 1}</span></button>`).join('')}
+      </div>
+      <p class="muted wizard-counter"></p>
 
-    <div class="card">
-      <h2>No seu computador</h2>
-      <ol class="steps">
-        <li><div>
-          <p>Instale as dependências e o <a href="${BRIDGE_REPO_URL}">bridgectl</a> (precisa de sessão gráfica — ele guarda os segredos no chaveiro do GNOME/KDE):</p>
-          <pre><code>sudo pacman -S python-keyring gnome-keyring wireguard-tools   # Arch; noutras distros: pip install --user keyring
-./install.sh</code></pre>
-        </div></li>
-        <li><div>
-          <p>Configure o peer deste servidor uma única vez (o <code>bridgectl</code> grava isso e não pergunta de novo):</p>
-          <pre><code>bridgectl vpn-init</code></pre>
-          <p>Responda com:</p>
-          <pre><code>Chave pública do servidor: ${WIREGUARD_SERVER_PUBKEY}
-Endereço do servidor: ${WIREGUARD_ENDPOINT}
-IP do servidor na VPN: ${WIREGUARD_SERVER_VPN_IP}
-Token de API (propylaia): ${peer.apiToken}</code></pre>
-        </div></li>
-        <li><div>
-          <p>Gere sua chave e conecte — a privada nunca sai da sua máquina, nunca toca disco fora de um arquivo temporário que o próprio comando apaga, e é movida pro chaveiro do sistema (não fica em <code>/etc/wireguard</code>):</p>
-          <pre><code>bridgectl vpn</code></pre>
-          <p>Ele mostra sua chave pública e para, esperando você confirmar. Cole essa chave no campo acima, envie, e só então responda "s" no terminal — ele importa a conexão no NetworkManager e já sobe o túnel sozinho.</p>
-          <p>Confirme com <code>ping ${WIREGUARD_SERVER_VPN_IP}</code> que o túnel está de pé. Isso é feito uma vez só, não por ponte — a conexão fica disponível no painel de rede do seu sistema igual uma VPN comum (aparece como "bridgectl-vpn"), e trocar de rede/Wi-Fi não a derruba.</p>
-        </div></li>
-        <li><p>Rode <code>bridgectl init</code> uma vez — ele pergunta o domínio do Synapse (<code>agorae.dedyn.io</code>), o endereço público HTTPS dele (<code>${SYNAPSE_URL}</code>), <strong>seu IP nesta VPN</strong> (o de cima, <code>${peer.ip}</code>) e seu Matrix ID.</p></li>
-        <li><p>Para <strong>Discord, Slack ou WhatsApp</strong>, rode <code>bridgectl setup &lt;ponte&gt;</code> — já vêm pré-registrados no Synapse em lote, então isso busca sozinho suas credenciais reais (usando o token de API de cima) e não pede mais nada: sem "reveal", sem esperar aprovação. Pra qualquer outra ponte (ex.: Telegram, Signal, Teams), <code>setup</code> gera um registro novo do zero e o passo seguinte de registrar no servidor ainda se aplica.</p></li>
-        <li><div>
-          <p>Ligue o serviço e acompanhe o log:</p>
-          <pre><code>systemctl --user enable --now mautrix-bridge@&lt;ponte&gt;
-journalctl --user -u mautrix-bridge@&lt;ponte&gt; -f</code></pre>
-        </div></li>
-        <li><p>Configure o <em>double puppeting</em> (comando <code>login-matrix</code> na sala de gerenciamento da ponte, de propósito manual — não automático) para que suas próprias mensagens apareçam como você, não como um "fantasma" da ponte.</p></li>
-      </ol>
-      <p class="muted" style="margin-top:14px">Antes de ir com tudo pro stoa de verdade, o <code>docs/TESTING.md</code> do bridgectl tem um passo a passo pra validar cada peça isolada.</p>
-    </div>
-
-    <div class="card">
-      <h2>Conectar sua conta (Discord/Slack/WhatsApp)</h2>
-      <p class="muted">Depois do passo 6 acima (<code>systemctl --user enable --now</code>), conecte sua conta direto por aqui — sem precisar achar/abrir uma conversa com o bot da sua ponte no Element. Isso manda o comando de login por você (com a sua própria identidade) e mostra a resposta (QR code, ou os campos que o Slack pede) nesta página.</p>
-      ${['discord', 'whatsapp', 'slack'].map((t) => `
-        <div class="bridge-login" data-bridge="${t}" style="border-top:1px solid var(--border);padding-top:16px;margin-top:16px">
-          <h3 style="margin:0 0 8px;font-size:14px;text-transform:capitalize">${t}</h3>
-          <button type="button" class="btn-outline" data-action="start">Conectar</button>
-          <div class="bridge-login-status muted" style="margin-top:10px">ainda não iniciado</div>
+      ${allSteps.map((s, i) => `
+        <div class="wizard-step" data-step="${i}">
+          <div class="card">
+            <h2>${escapeHtml(s.title)}</h2>
+            ${s.body}
+            ${s.verify ? `<div class="verify-box"><strong>Como confirmar que funcionou</strong>${s.verify}</div>` : ''}
+          </div>
         </div>
       `).join('')}
+
+      <div class="wizard-nav">
+        <button type="button" class="btn-outline" data-nav="prev">← Voltar</button>
+        <button type="button" class="btn-primary" data-nav="next">Próximo →</button>
+      </div>
     </div>
+
     <script>
     (function () {
-      function escapeHtmlClient(s) {
-        var div = document.createElement('div');
-        div.textContent = s;
-        return div.innerHTML;
+      var wizard = document.querySelector('.wizard');
+      if (wizard) {
+        var steps = Array.prototype.slice.call(wizard.querySelectorAll('.wizard-step'));
+        var dots = Array.prototype.slice.call(wizard.querySelectorAll('.wizard-dot'));
+        var counter = wizard.querySelector('.wizard-counter');
+        var prevBtn = wizard.querySelector('[data-nav="prev"]');
+        var nextBtn = wizard.querySelector('[data-nav="next"]');
+        var current = 0;
+
+        function show(i) {
+          current = Math.max(0, Math.min(steps.length - 1, i));
+          steps.forEach(function (s, idx) { s.classList.toggle('active', idx === current); });
+          dots.forEach(function (d, idx) {
+            d.classList.toggle('active', idx === current);
+            d.classList.toggle('done', idx < current);
+          });
+          counter.textContent = 'Passo ' + (current + 1) + ' de ' + steps.length;
+          prevBtn.style.visibility = current === 0 ? 'hidden' : 'visible';
+          nextBtn.style.visibility = current === steps.length - 1 ? 'hidden' : 'visible';
+          wizard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+
+        dots.forEach(function (d, idx) {
+          d.addEventListener('click', function () { show(idx); });
+        });
+        prevBtn.addEventListener('click', function () { show(current - 1); });
+        nextBtn.addEventListener('click', function () { show(current + 1); });
+
+        show(0);
       }
-      document.querySelectorAll('.bridge-login').forEach(function (widget) {
-        var bridgeType = widget.dataset.bridge;
-        var statusEl = widget.querySelector('.bridge-login-status');
-        var startBtn = widget.querySelector('[data-action="start"]');
-        var polling = null;
 
-        function stopPolling() {
-          if (polling) { clearInterval(polling); polling = null; }
-        }
+      document.querySelectorAll('.copy-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          if (!navigator.clipboard || !navigator.clipboard.writeText) return;
+          navigator.clipboard.writeText(btn.dataset.copy || '').then(function () {
+            var original = btn.textContent;
+            btn.textContent = 'Copiado!';
+            setTimeout(function () { btn.textContent = original; }, 1500);
+          }).catch(function () {});
+        });
+      });
 
-        function render(data) {
-          if (data.type === 'image') {
-            statusEl.innerHTML = '<img src="' + data.media_url + '" alt="QR code" style="max-width:220px;display:block;margin-top:4px">' +
-              '<p class="muted" style="margin-top:8px">Escaneie com o app. Se expirar, clique em "Conectar" de novo.</p>';
-          } else if (data.type === 'text') {
-            var isPrompt = /please enter/i.test(data.text);
-            var isDone = /successfully|logged in/i.test(data.text);
-            statusEl.innerHTML = '<p>' + escapeHtmlClient(data.text) + '</p>' + (isPrompt ? (
-              '<form class="inline reply-form"><input type="text" name="text" placeholder="cole aqui" required>' +
-              '<button type="submit" class="btn-primary">Enviar</button></form>'
-            ) : '');
-            var form = widget.querySelector('.reply-form');
-            if (form) {
-              form.addEventListener('submit', function (e) {
-                e.preventDefault();
-                var text = form.text.value;
-                form.querySelector('button').disabled = true;
-                fetch('/propylaia/bridge-login/' + bridgeType + '/reply', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                  body: 'text=' + encodeURIComponent(text),
-                }).then(function () {
-                  statusEl.innerHTML = '<p class="muted">enviado, aguardando…</p>';
-                  poll();
-                });
-              });
-            }
-            if (isDone) stopPolling();
-          } else {
-            statusEl.innerHTML = '<p class="muted">aguardando resposta da ponte…</p>';
-          }
-        }
+      document.querySelectorAll('.tabs').forEach(function (tabs) {
+        var buttons = Array.prototype.slice.call(tabs.querySelectorAll('.tab-btn'));
+        var panels = Array.prototype.slice.call(tabs.parentElement.querySelectorAll('.tab-panel'));
+        buttons.forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            buttons.forEach(function (b) { b.classList.toggle('active', b === btn); });
+            panels.forEach(function (p) { p.classList.toggle('active', p.dataset.tabPanel === btn.dataset.tab); });
+          });
+        });
+      });
 
-        function poll() {
-          fetch('/propylaia/bridge-login/' + bridgeType + '/status')
-            .then(function (r) { return r.json(); })
-            .then(function (data) {
-              if (data.error) { statusEl.innerHTML = '<p class="muted">' + escapeHtmlClient(data.error) + '</p>'; return; }
-              render(data);
-            })
-            .catch(function () {});
-        }
-
-        startBtn.addEventListener('click', function () {
-          startBtn.disabled = true;
-          statusEl.innerHTML = '<p class="muted">iniciando…</p>';
-          fetch('/propylaia/bridge-login/' + bridgeType + '/start', { method: 'POST' })
-            .then(function (r) { return r.json(); })
-            .then(function (data) {
-              startBtn.disabled = false;
-              if (data.error) { statusEl.innerHTML = '<p class="muted">' + escapeHtmlClient(data.error) + '</p>'; return; }
-              stopPolling();
-              poll();
-              polling = setInterval(poll, 2000);
-            })
-            .catch(function () { startBtn.disabled = false; });
+      document.querySelectorAll('.qr-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var bridgeType = btn.dataset.bridge;
+          var wrap = document.querySelector('.qr-preview-wrap[data-bridge="' + bridgeType + '"]');
+          wrap.innerHTML = '<p class="muted">carregando…</p>';
+          var img = new Image();
+          img.style.maxWidth = '220px';
+          img.style.display = 'block';
+          img.onload = function () {
+            wrap.innerHTML = '';
+            wrap.appendChild(img);
+          };
+          img.onerror = function () {
+            wrap.innerHTML = '<p class="muted">Nenhum QR code recente — mande o comando de login pro bot primeiro (ele expira rápido, pode ser preciso mandar de novo e clicar aqui outra vez).</p>';
+          };
+          img.src = '/propylaia/bridge-qr/' + bridgeType + '?t=' + Date.now();
         });
       });
     })();
     </script>
 
-    <div class="card">
-      <h2>Registrar ponte no servidor (só fora do pool)</h2>
-      <p class="muted">Discord, Slack e WhatsApp <strong>não precisam disso</strong> — já vêm pré-registrados, <code>bridgectl setup &lt;ponte&gt;</code> resolve sozinho. Isso aqui é só pra qualquer outra ponte (Telegram, Signal, Teams...): cole a saída de <code>bridgectl reveal &lt;ponte&gt;</code> — vira um pedido pendente para ${escapeHtml(ADMIN_EMAIL)} revisar e instalar (nada aqui registra a ponte sozinho: isso ainda exige uma mudança manual no servidor, ver docs/ADICIONAR-PONTE.md).</p>
-      ${bridgeSubmitted ? '<p class="muted"><span class="badge badge-success">enviado</span> pedido recebido — acompanhe o status abaixo.</p>' : ''}
-      <form method="post" action="/propylaia/register-bridge">
-        <label>Saída de <code>bridgectl reveal</code>
-          <textarea name="registration_yaml" rows="10" placeholder="id: discord&#10;url: http://${peer.ip}:29334&#10;as_token: ...&#10;hs_token: ...&#10;..." required></textarea>
-        </label>
-        <button type="submit" class="btn-primary">Enviar pedido</button>
-      </form>
-      ${myBridgeRows}
-    </div>
-    <a class="btn-outline" href="/">← voltar</a>
+    <a class="btn-outline" href="/" style="margin-top:20px">← Voltar para a página inicial</a>
   `);
 }
 
@@ -570,22 +662,91 @@ router.post('/propylaia/key', bodyParser(), async (ctx) => {
   ctx.redirect(`/propylaia${syncError ? `?sync_error=${encodeURIComponent(syncError)}` : ''}`);
 });
 
-router.post('/propylaia/register-bridge', bodyParser(), (ctx) => {
+async function botFetch(slot, pathname, options = {}) {
+  return fetch(`${SYNAPSE_URL}${pathname}`, {
+    ...options,
+    headers: { ...options.headers, Authorization: `Bearer ${slot.as_token}` },
+  });
+}
+
+// Shows the bot's own most recent QR-code image inline on this page instead
+// of relying on Element to render it — works around a real upstream bug
+// (confirmed against mautrix-discord v0.7.7's own source: sendQRCode()
+// never sets the image event's `info`, which breaks Element's inline
+// rendering with "Unable to show image due to error"). This is NOT
+// impersonation: the request is authenticated as the bot's own appservice
+// identity (`slot.as_token`, omitting `user_id` so it acts as its own
+// sender_localpart) — the same credential the bot already used to upload
+// the image itself. It never acts as, or needs anything from, the student's
+// own Matrix account.
+// A bridge bot ends up joined to every portal room it ever bridged (one per
+// Discord channel/guild, potentially dozens — confirmed live: 50+ rooms for
+// a single student) on top of the one management room it actually takes
+// login commands in. A plain /sync as the bot's own appservice identity
+// 500s on this homeserver once a bot has that many rooms (confirmed live,
+// even with an empty filter — looks like a Synapse quirk with device-less
+// appservice accounts), so finding "the management room" can't go through
+// /sync either. Instead: narrow down via the cheap /joined_members call
+// (fired in parallel across every room) to the one room whose only two
+// members are the bot and its actual owner — a portal room's other member
+// is always a bridge ghost, never the owner's real MXID — then read
+// messages from just that one room.
+router.get('/propylaia/bridge-qr/:bridgeType', async (ctx) => {
   const email = sessionEmail(ctx);
   if (!isAllowed(email)) { ctx.status = 403; return; }
-  const yaml = (ctx.request.body.registration_yaml || '').trim();
-  if (!looksLikeRegistrationYaml(yaml)) {
-    ctx.status = 400;
-    ctx.type = 'html';
-    ctx.body = layout('propylaia', `
-      <h1>Isso não parece um registration.yaml</h1>
-      <p class="muted">Confira se colou a saída completa de <code>bridgectl reveal &lt;ponte&gt;</code> — precisa ter <code>id</code>, <code>url</code>, <code>as_token</code> e <code>hs_token</code>.</p>
-      <a class="btn-outline" href="/propylaia">← voltar</a>
-    `);
-    return;
+  const bridgeType = ctx.params.bridgeType;
+  const peer = wireguardPeers.byEmail[email];
+  const slot = peer && bridgePool.getSlot(bridgeType, peer.ip);
+  if (!slot) { ctx.status = 404; ctx.type = 'json'; ctx.body = { error: 'sem slot de pool pra essa ponte ainda' }; return; }
+  const botMxid = `@${slot.botUsername}:${MATRIX_DOMAIN}`;
+  try {
+    const ownerMxid = await findUserId(email);
+    if (!ownerMxid) {
+      ctx.status = 409;
+      ctx.type = 'json';
+      ctx.body = { error: 'ainda não existe conta Matrix para o seu e-mail — entre no Element pelo menos uma vez e tente de novo' };
+      return;
+    }
+    const roomsRes = await botFetch(slot, '/_matrix/client/v3/joined_rooms');
+    if (!roomsRes.ok) throw new Error(`joined_rooms failed: ${roomsRes.status}`);
+    const { joined_rooms: roomIds = [] } = await roomsRes.json();
+    const membersByRoom = await Promise.all(roomIds.map(async (roomId) => {
+      const res = await botFetch(slot, `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/joined_members`);
+      return res.ok ? { roomId, joined: (await res.json()).joined || {} } : null;
+    }));
+    const managementRoom = membersByRoom.find((r) => {
+      if (!r) return false;
+      const members = Object.keys(r.joined);
+      return members.length === 2 && members.includes(botMxid) && members.includes(ownerMxid);
+    });
+    if (!managementRoom) {
+      ctx.status = 404;
+      ctx.type = 'json';
+      ctx.body = { error: 'não achei uma conversa sua com esse bot ainda — abra o chat com ele primeiro' };
+      return;
+    }
+    const msgsRes = await botFetch(slot, `/_matrix/client/v3/rooms/${encodeURIComponent(managementRoom.roomId)}/messages?dir=b&limit=20`);
+    if (!msgsRes.ok) throw new Error(`messages failed: ${msgsRes.status}`);
+    const { chunk = [] } = await msgsRes.json();
+    const latest = chunk.find((e) => e.sender === botMxid && e.type === 'm.room.message' && e.content?.msgtype === 'm.image');
+    if (!latest) {
+      ctx.status = 404;
+      ctx.type = 'json';
+      ctx.body = { error: 'nenhum QR code recente — mande o comando de login pro bot primeiro' };
+      return;
+    }
+    const m = /^mxc:\/\/([^/]+)\/(.+)$/.exec(latest.content.url || '');
+    if (!m) { ctx.status = 502; return; }
+    const mediaRes = await botFetch(slot, `/_matrix/client/v1/media/download/${encodeURIComponent(m[1])}/${encodeURIComponent(m[2])}`);
+    if (!mediaRes.ok) throw new Error(`media download failed: ${mediaRes.status}`);
+    ctx.type = mediaRes.headers.get('content-type') || 'image/png';
+    ctx.body = Buffer.from(await mediaRes.arrayBuffer());
+  } catch (err) {
+    console.error('bridge-qr proxy failed:', err);
+    ctx.status = 502;
+    ctx.type = 'json';
+    ctx.body = { error: err.message || 'falha ao buscar o QR code' };
   }
-  bridgeRequests.add({ email, bridgeId: extractBridgeId(yaml), registrationYaml: yaml });
-  ctx.redirect('/propylaia?bridge_submitted=1');
 });
 
 // bridgectl's own client (not a browser) — auth is the per-person API
@@ -651,145 +812,6 @@ router.get('/api/bridge-pool/:bridgeType', async (ctx) => {
   };
 });
 
-// Drives a bridge bot's login command (login-qr, login qr, login app) on
-// the student's own behalf, so /propylaia can show the QR/form directly
-// instead of the student having to DM their own numbered bot in Element —
-// see docs/PROPOSTA-LOGIN-WEB.md. All three routes below are browser-facing
-// (session cookie auth, like the rest of /propylaia), unlike /api/bridge-pool.
-async function resolveBridgeLoginSlot(ctx) {
-  const email = sessionEmail(ctx);
-  if (!isAllowed(email)) { ctx.status = 403; return null; }
-  const bridgeType = ctx.params.bridgeType;
-  if (!LOGIN_COMMANDS[bridgeType]) {
-    ctx.status = 404;
-    ctx.type = 'json';
-    ctx.body = { error: `sem login automatizado para essa ponte — uma de: ${Object.keys(LOGIN_COMMANDS).join(', ')}` };
-    return null;
-  }
-  const peer = wireguardPeers.byEmail[email];
-  const slot = peer && bridgePool.getSlot(bridgeType, peer.ip);
-  if (!slot) {
-    ctx.status = 409;
-    ctx.type = 'json';
-    ctx.body = { error: 'sem slot de pool pra essa ponte ainda — confirme seu IP WireGuard nesta página primeiro' };
-    return null;
-  }
-  return { email, bridgeType, peer, slot, botMxid: `@${slot.botUsername}:${MATRIX_DOMAIN}` };
-}
-
-router.post('/propylaia/bridge-login/:bridgeType/start', bodyParser(), async (ctx) => {
-  const found = await resolveBridgeLoginSlot(ctx);
-  if (!found) return;
-  const { email, bridgeType, peer, slot, botMxid } = found;
-  let imp;
-  try {
-    const ownerMxid = await findUserId(email);
-    if (!ownerMxid) {
-      ctx.status = 409;
-      ctx.type = 'json';
-      ctx.body = { error: 'ainda não existe conta Matrix para o seu e-mail — entre no Element pelo menos uma vez e tente de novo' };
-      return;
-    }
-    imp = await impersonate(ownerMxid);
-    const roomId = await ensureLoginRoom({ token: imp.token, existingRoomId: slot.loginRoomId, botMxid, ownerMxid });
-    const startedAt = Date.now() - 1000; // small buffer so the command we're about to send counts as "after"
-    await sendMessage(imp.token, roomId, LOGIN_COMMANDS[bridgeType]);
-    bridgePool.setLoginSession(bridgeType, peer.ip, { roomId, startedAt });
-    ctx.type = 'json';
-    ctx.body = { ok: true };
-  } catch (err) {
-    console.error('bridge-login start failed:', err);
-    ctx.status = 502;
-    ctx.type = 'json';
-    ctx.body = { error: err.message || 'falha ao iniciar login' };
-  } finally {
-    if (imp) await imp.close();
-  }
-});
-
-router.get('/propylaia/bridge-login/:bridgeType/status', async (ctx) => {
-  const found = await resolveBridgeLoginSlot(ctx);
-  if (!found) return;
-  const { email, slot, botMxid } = found;
-  if (!slot.loginRoomId) {
-    ctx.status = 409;
-    ctx.type = 'json';
-    ctx.body = { error: 'login ainda não foi iniciado' };
-    return;
-  }
-  let imp;
-  try {
-    const ownerMxid = await findUserId(email);
-    imp = await impersonate(ownerMxid);
-    const message = await latestBotMessage(imp.token, slot.loginRoomId, botMxid, slot.loginStartedAt || 0);
-    ctx.type = 'json';
-    ctx.body = message
-      ? (message.type === 'image'
-        ? { type: 'image', media_url: `/propylaia/bridge-login-media?mxc=${encodeURIComponent(message.mxc)}` }
-        : { type: 'text', text: message.text })
-      : { type: 'waiting' };
-  } catch (err) {
-    console.error('bridge-login status failed:', err);
-    ctx.status = 502;
-    ctx.type = 'json';
-    ctx.body = { error: err.message || 'falha ao consultar status' };
-  } finally {
-    if (imp) await imp.close();
-  }
-});
-
-router.post('/propylaia/bridge-login/:bridgeType/reply', bodyParser(), async (ctx) => {
-  const found = await resolveBridgeLoginSlot(ctx);
-  if (!found) return;
-  const { email, slot } = found;
-  const text = (ctx.request.body.text || '').trim();
-  if (!text) { ctx.status = 400; ctx.type = 'json'; ctx.body = { error: 'texto vazio' }; return; }
-  if (!slot.loginRoomId) {
-    ctx.status = 409;
-    ctx.type = 'json';
-    ctx.body = { error: 'login ainda não foi iniciado' };
-    return;
-  }
-  let imp;
-  try {
-    const ownerMxid = await findUserId(email);
-    imp = await impersonate(ownerMxid);
-    await sendMessage(imp.token, slot.loginRoomId, text);
-    ctx.type = 'json';
-    ctx.body = { ok: true };
-  } catch (err) {
-    console.error('bridge-login reply failed:', err);
-    ctx.status = 502;
-    ctx.type = 'json';
-    ctx.body = { error: err.message || 'falha ao enviar resposta' };
-  } finally {
-    if (imp) await imp.close();
-  }
-});
-
-// Proxies a QR code (or any bot-sent image) so the browser never needs its
-// own Matrix access token — impersonation is per-request here too, same as
-// the other three routes, rather than caching a token across calls.
-router.get('/propylaia/bridge-login-media', async (ctx) => {
-  const email = sessionEmail(ctx);
-  if (!isAllowed(email)) { ctx.status = 403; return; }
-  const mxc = ctx.query.mxc;
-  if (typeof mxc !== 'string') { ctx.status = 400; return; }
-  let imp;
-  try {
-    const ownerMxid = await findUserId(email);
-    if (!ownerMxid) { ctx.status = 404; return; }
-    imp = await impersonate(ownerMxid);
-    const { contentType, buffer } = await downloadMedia(imp.token, mxc);
-    ctx.type = contentType;
-    ctx.body = buffer;
-  } catch (err) {
-    console.error('bridge-login media proxy failed:', err);
-    ctx.status = 502;
-  } finally {
-    if (imp) await imp.close();
-  }
-});
 
 // General login: sets a 30-day metroon session for any allowed email. Used
 // directly (root/admin) and reused below for OIDC interactions — logging
@@ -1081,28 +1103,6 @@ router.post('/admin/requests/:id/approve', bodyParser(), (ctx) => {
 router.post('/admin/requests/:id/reject', bodyParser(), (ctx) => {
   if (!isAdminSession(ctx)) { ctx.status = 403; return; }
   signups.setRequestStatus(ctx.params.id, 'rejected');
-  ctx.redirect('/admin');
-});
-
-router.get('/admin/bridge-requests/:id/raw', (ctx) => {
-  if (!isAdminSession(ctx)) { ctx.status = 403; return; }
-  const req = bridgeRequests.get(ctx.params.id);
-  if (!req) { ctx.status = 404; return; }
-  const localpart = req.email.split('@')[0].replace(/[^a-z0-9._-]/gi, '_');
-  ctx.type = 'text/plain';
-  ctx.set('Content-Disposition', `attachment; filename="${localpart}-${req.bridgeId || 'bridge'}.yaml"`);
-  ctx.body = req.registrationYaml;
-});
-
-router.post('/admin/bridge-requests/:id/approve', bodyParser(), (ctx) => {
-  if (!isAdminSession(ctx)) { ctx.status = 403; return; }
-  bridgeRequests.setStatus(ctx.params.id, 'approved');
-  ctx.redirect('/admin');
-});
-
-router.post('/admin/bridge-requests/:id/reject', bodyParser(), (ctx) => {
-  if (!isAdminSession(ctx)) { ctx.status = 403; return; }
-  bridgeRequests.setStatus(ctx.params.id, 'rejected');
   ctx.redirect('/admin');
 });
 

@@ -102,20 +102,6 @@ export class BridgePool {
     this._save();
   }
 
-  // Remembers the private room bridge-login.js already opened between the
-  // slot's owner and the bot, so a later /status or /reply call reuses it
-  // instead of creating a new one each time (and so a fresh "start" can
-  // tell a stale room from a first-time one). `startedAt` anchors "only
-  // look at bot messages after this point" for that same reason.
-  setLoginSession(bridgeType, wireguardIp, { roomId, startedAt }) {
-    const suffix = Number(wireguardIp.split('.').pop());
-    const slot = this.pool[bridgeType]?.[suffix];
-    if (!slot) return;
-    slot.loginRoomId = roomId;
-    slot.loginStartedAt = startedAt;
-    this._save();
-  }
-
   formatRegistrationYaml(slot) {
     return `id: ${slot.id}
 url: ${slot.url}
@@ -137,6 +123,19 @@ rate_limited: false
 # registration.yaml files on the server need the same line added by hand
 # and Synapse restarted (see docs/ADICIONAR-PONTE.md).
 de.sorunome.msc2409.push_ephemeral: true
+receive_ephemeral: true
+# Our homeserver delegates auth to MAS (matrix_authentication_service_enabled:
+# true), which doesn't serve the classic m.login.application_service login
+# flow bridges normally use to create their crypto device — confirmed live
+# ("homeserver does not support appservice login" at bridge startup). MSC4190
+# is the replacement, and Synapse only allows it for an appservice whose own
+# registration declares this capability (mirrors how the upstream
+# matrix-docker-ansible-deploy roles always pair this with MAS + bridge
+# encryption — see matrix_bridges_msc4190_enabled in agorae's vendored
+# ansible/roles/custom/matrix-base/defaults/main.yml). Same rollout gap as
+# push_ephemeral above: only new slots get this from here on; already-issued
+# ones need the same line added by hand and Synapse restarted.
+io.element.msc4190: true
 `;
   }
 

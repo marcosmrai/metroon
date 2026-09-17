@@ -75,10 +75,10 @@ async function masUserUlid(masAdminAccessToken, mxid) {
   return data.id;
 }
 
-// Short-lived impersonation via MAS's "personal sessions" admin API — reused
-// by bridge-login.js (and syncMatrixProfile's avatar upload below) to act as
-// a specific user (create/read/send in a room, upload media) without ever
-// holding their real access token. This replaces Synapse's own admin
+// Short-lived impersonation via MAS's "personal sessions" admin API — used
+// by syncMatrixProfile's avatar upload below to act as a specific user
+// (upload media, set their avatar) without ever holding their real access
+// token. This replaces Synapse's own admin
 // "login as a user" endpoint, which stops existing once MAS delegation is
 // enabled (confirmed live against this deployment: that endpoint now
 // answers `404 M_UNRECOGNIZED` — Synapse no longer issues access tokens

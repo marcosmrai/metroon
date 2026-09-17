@@ -78,6 +78,27 @@ form label input[type=text], form label input[type=file], form label textarea { 
 form label textarea { font-family: "Roboto Mono", ui-monospace, monospace; font-size: 12.5px; resize: vertical; }
 form label input[type=file] { padding: 6px; }
 .material-symbols-outlined { font-family: "Material Symbols Outlined"; font-weight: normal; font-style: normal; font-size: 20px; line-height: 1; vertical-align: middle; }
+.wizard-progress { display: flex; align-items: center; gap: 4px; margin-bottom: 4px; flex-wrap: wrap; }
+.wizard-progress button { background: transparent; border: none; cursor: pointer; padding: 4px; }
+.wizard-progress .dot { display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 50%; background: var(--border); color: var(--on-surface-variant); font-weight: 700; font-size: 12px; flex-shrink: 0; }
+.wizard-progress button.active .dot { background: var(--primary); color: var(--on-primary); }
+.wizard-progress button.done .dot { background: var(--success-container); color: var(--success); }
+.wizard-progress .sep { width: 14px; height: 1px; background: var(--border); flex-shrink: 0; }
+.wizard-counter { margin: 0 0 16px; }
+.wizard-step { display: none; }
+.wizard-step.active { display: block; }
+.wizard-nav { display: flex; justify-content: space-between; margin-top: 4px; }
+.verify-box { background: var(--primary-container); color: var(--on-primary-container); border-radius: 10px; padding: 14px 18px; margin-top: 16px; }
+.verify-box p { color: inherit; margin: 6px 0 0; }
+.verify-box strong { font-size: 13px; }
+.copy-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.copy-row code { flex: 1; min-width: 0; }
+.copy-row .copy-btn { flex-shrink: 0; padding: 5px 14px; font-size: 12px; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+.tabs .tab-btn { background: transparent; border: none; border-bottom: 2px solid transparent; padding: 8px 14px; font-weight: 500; font-size: 14px; color: var(--on-surface-variant); cursor: pointer; text-transform: capitalize; }
+.tabs .tab-btn.active { color: var(--primary); border-bottom-color: var(--primary); }
+.tab-panel { display: none; }
+.tab-panel.active { display: block; }
 `;
 
 export function escapeHtml(s) {
