@@ -334,7 +334,15 @@ function renderAdmin(ctx) {
 // same handshake.
 const BRIDGE_REPO_URL = 'https://github.com/recod-ai/mautrix-bridge';
 const WIREGUARD_ENDPOINT = 'boule.agorae.dedyn.io:51820'; // hostname, not the raw IP — same DNS record everything else here already depends on, so it keeps working even if the underlying IP ever changes (just needs the WireGuard interface restarted on your side after)
-const WIREGUARD_SERVER_PUBKEY = 'SKBuKOiVVewnu7v5urhQR16RLOpzamcX2+onMV3v8A0=';
+// Unlike its neighbors above/below, this one is cryptographic material
+// generated fresh by roles/wireguard's bootstrap task (`wg genkey`) whenever
+// /etc/wireguard/wg0.conf doesn't already exist — so a full server wipe
+// regenerates it, and this constant goes stale until manually re-synced
+// (confirmed live: a stale key here makes every handshake silently fail —
+// WireGuard drops an initiation it can't authenticate, so the client just
+// sees 0 bytes received, no error). After any wipe: `sudo wg show` on the
+// server for the current value, paste it here, redeploy metroon.
+const WIREGUARD_SERVER_PUBKEY = 'wfGHVhKPn8PkS6irWWowx8oa14KmKh3fJFAhUs+a6Rg=';
 const WIREGUARD_SERVER_VPN_IP = '10.10.0.1';
 const SYNAPSE_URL = 'https://boule.agorae.dedyn.io';
 const MATRIX_DOMAIN = 'agorae.dedyn.io';
@@ -435,20 +443,6 @@ function renderPropylaia(ctx) {
           <button type="button" class="btn-outline copy-btn" data-copy="${peer.ip}">Copiar</button>
         </div>
 
-        <p style="margin-top:16px">Rode o comando a seguir pra pegar sua chave pública:</p>
-        <div class="copy-row">
-          <code>wg pubkey</code>
-          <button type="button" class="btn-outline copy-btn" data-copy="wg pubkey">Copiar</button>
-        </div>
-
-        <form method="post" action="/propylaia/key" style="margin-top:16px">
-          <label>Sua chave pública WireGuard
-            <input type="text" name="public_key" value="${escapeHtml(peer.publicKey || '')}" placeholder="ex.: 4NnP...xyzABCDEFGHIJKLMNOPQRSTUVWXYZabcdef1234=" required>
-          </label>
-          <button type="submit" class="btn-primary">${peer.publicKey ? 'Atualizar chave' : 'Registrar chave'}</button>
-        </form>
-        ${peer.publicKey && !syncError ? '<p class="muted" style="margin-top:8px"><span class="badge badge-success">ativa</span> assim que enviar, ela já é liberada no servidor automaticamente, sem precisar de um administrador no meio do caminho.</p>' : ''}
-
         <p style="margin-top:16px">Configure o peer deste servidor uma única vez (o <code>bridgectl</code> grava isso e não pergunta de novo):</p>
         <pre><code>bridgectl vpn-init</code></pre>
         <p>Responda com:</p>
@@ -458,7 +452,15 @@ IP do servidor na VPN: ${WIREGUARD_SERVER_VPN_IP}
 Token de API (propylaia): ${peer.apiToken}</code></pre>
         <p>Gere sua chave e conecte — a privada nunca sai da sua máquina, nunca toca disco fora de um arquivo temporário que o próprio comando apaga, e é movida pro chaveiro do sistema (não fica em <code>/etc/wireguard</code>):</p>
         <pre><code>bridgectl vpn</code></pre>
-        <p>Ele mostra sua chave pública e para, esperando você confirmar. Cole essa chave no campo acima, envie, e só então responda "s" no terminal — ele importa a conexão no NetworkManager e já sobe o túnel sozinho. Isso é feito uma vez só, não por ponte — a conexão fica disponível no painel de rede do seu sistema igual uma VPN comum (aparece como "bridgectl-vpn"), e trocar de rede/Wi-Fi não a derruba.</p>
+        <p>Ele mostra sua chave pública e para, esperando você confirmar. Cole essa chave no campo abaixo, envie, e só então responda "s" no terminal — ele importa a conexão no NetworkManager e já sobe o túnel sozinho. Isso é feito uma vez só, não por ponte — a conexão fica disponível no painel de rede do seu sistema igual uma VPN comum (aparece como "bridgectl-vpn"), e trocar de rede/Wi-Fi não a derruba.</p>
+
+        <form method="post" action="/propylaia/key" style="margin-top:16px">
+          <label>Sua chave pública WireGuard
+            <input type="text" name="public_key" value="${escapeHtml(peer.publicKey || '')}" placeholder="ex.: 4NnP...xyzABCDEFGHIJKLMNOPQRSTUVWXYZabcdef1234=" required>
+          </label>
+          <button type="submit" class="btn-primary">${peer.publicKey ? 'Atualizar chave' : 'Registrar chave'}</button>
+        </form>
+        ${peer.publicKey && !syncError ? '<p class="muted" style="margin-top:8px"><span class="badge badge-success">ativa</span> assim que enviar, ela já é liberada no servidor automaticamente, sem precisar de um administrador no meio do caminho.</p>' : ''}
       `,
       verify: `
         <p>Pra confirmar a conexão, rode este comando:</p>
