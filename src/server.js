@@ -186,7 +186,7 @@ function renderHome(ctx) {
     <div class="card">
       <h2>Serviços</h2>
       <ul class="app-list">
-        <li><a href="https://archeion.agorae.dedyn.io:3000/user/oauth2/metroon"><span class="material-symbols-outlined">folder_code</span> archeion — git</a></li>
+        <li><a href="https://archeion.agorae.dedyn.io/user/oauth2/metroon"><span class="material-symbols-outlined">folder_code</span> archeion — git</a></li>
         <li><a href="https://stoa.agorae.dedyn.io"><span class="material-symbols-outlined">forum</span> stoa — chat</a></li>
         <li><a href="https://praxis.agorae.dedyn.io"><span class="material-symbols-outlined">checklist</span> praxis — tarefas</a></li>
       </ul>
@@ -511,6 +511,7 @@ journalctl --user -u mautrix-bridge@&lt;ponte&gt; -f</code></pre>
         <p>Mande este comando na sala onde você já conversa com o bot da sua ponte:</p>
         <pre><code>login-matrix &lt;access_token&gt;</code></pre>
         <p class="muted">Não precisa guardar esse token em lugar nenhum depois de mandar — a própria ponte já fica com ele. Se ele for revogado ou você perder o registro dele, sem problema: gere outro com o comando acima e rode <code>login-matrix</code> de novo, nada mais quebra. Não existe (nem precisa existir) um cofre separado pra isso — veja <code>docs/SERVIDOR.md</code> ("Double puppeting") pra mais detalhes e a variante automática.</p>
+        <p class="muted">Esse token expira de tempos em tempos (é assim mesmo, sob MAS). Quando isso acontece, os DMs que já existiam podem sumir de "Pessoas" no Element e mensagens podem parar de decifrar — nenhum dos dois se resolve sozinho só de renovar o token. Depois de rodar <code>login-matrix</code> de novo, mande <code>sync-portal</code> na sala que quer corrigir (ou reinicie a ponte pra corrigir todas de uma vez).</p>
       `,
       verify: `<p>Mande uma mensagem por conta própria (pelo app oficial do Discord/Slack/WhatsApp) e veja se ela aparece no Element como <strong>você</strong>, não como um fantasma da ponte.</p>`,
     },
