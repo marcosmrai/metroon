@@ -21,7 +21,7 @@ import { BridgePool } from './bridge-pool.js';
 // (see renderPropylaia's "Conecte sua conta" step: no server-side
 // impersonation is used for this anymore, on purpose — the student talks to
 // their own bot directly, in their own Matrix client).
-const LOGIN_COMMANDS = { discord: 'login-qr', whatsapp: 'login qr', slack: 'login token' };
+const LOGIN_COMMANDS = { discord: 'login-qr', whatsapp: 'login qr', slack: 'login token', signal: 'login' };
 
 const {
   ISSUER,
@@ -207,9 +207,12 @@ function renderHome(ctx) {
 function renderProfile(ctx) {
   const email = sessionEmail(ctx);
   const profile = profiles.get(email);
+  const resync = typeof ctx.query.resync === 'string' ? ctx.query.resync : null;
   ctx.type = 'html';
   ctx.body = layout('seu perfil', `
     <h1>Seu perfil</h1>
+    ${resync === 'ok' ? '<div class="callout-success"><p>Perfil aplicado aos outros serviços.</p></div>' : ''}
+    ${resync === 'error' ? '<div class="callout-warning"><p>Salve um nome antes de aplicar aos outros serviços.</p></div>' : ''}
     <div class="card">
       <form method="post" action="/profile" enctype="multipart/form-data">
         <div class="profile-summary">
@@ -227,7 +230,13 @@ function renderProfile(ctx) {
         </div>
         <button type="submit" class="btn-primary"><span class="material-symbols-outlined">save</span> Salvar</button>
       </form>
-      <p class="muted">Isso atualiza seu nome e foto aqui e, quando já existir uma conta com esse e-mail, também no stoa (Matrix) e no archeion (Forgejo).</p>
+      <p class="muted">Isso atualiza seu nome e foto aqui e, quando já existir uma conta com esse e-mail, também no stoa (Matrix), no archeion (Forgejo) e no praxis.md.</p>
+      ${profile?.name ? `
+      <form method="post" action="/profile/resync" style="margin-top:14px">
+        <button type="submit" class="btn-outline"><span class="material-symbols-outlined">sync</span> Aplicar aos serviços</button>
+      </form>
+      <p class="muted" style="margin-top:6px">Reenvia o nome e a foto salvos acima pros outros serviços agora — útil se você criou uma conta lá (Matrix/Forgejo/praxis.md) depois de já ter mexido no seu perfil aqui, e por isso ela nunca recebeu essa atualização.</p>
+      ` : ''}
     </div>
     <a class="btn-outline" href="/">← voltar</a>
   `);
@@ -317,7 +326,7 @@ function renderAdmin(ctx) {
     </div>
     <div class="card">
       <h2>Pool de pontes (propylaia)</h2>
-      <p class="muted">Discord/Slack/WhatsApp já vêm pré-registrados em lote — <code>bridgectl</code> busca as credenciais sozinho (ver docs/ADICIONAR-PONTE.md "Pool de pontes"), sem passar por aprovação aqui. "baixar lote atual" gera o <code>registration.yaml</code> de cada slot já gerado + o trecho de <code>vars.yml</code> — precisa disso aplicado no servidor (copiar os arquivos + rodar o ansible, uma vez só) antes que os slots realmente funcionem no Synapse. "expandir" só gera mais slots aqui; ainda precisa baixar o lote de novo e aplicar.</p>
+      <p class="muted">Discord/Slack/WhatsApp/Signal já vêm pré-registrados em lote — <code>bridgectl</code> busca as credenciais sozinho (ver docs/ADICIONAR-PONTE.md "Pool de pontes"), sem passar por aprovação aqui. "baixar lote atual" gera o <code>registration.yaml</code> de cada slot já gerado + o trecho de <code>vars.yml</code> — precisa disso aplicado no servidor (copiar os arquivos + rodar o ansible, uma vez só) antes que os slots realmente funcionem no Synapse. "expandir" só gera mais slots aqui; ainda precisa baixar o lote de novo e aplicar.</p>
       <ul class="allowlist">${poolRows}</ul>
     </div>
     <a class="btn-outline" href="/">← voltar</a>
@@ -372,6 +381,9 @@ function renderPropylaia(ctx) {
     whatsapp: `
       <p style="margin-top:14px">Ele responde com um QR code (imagem). No celular: WhatsApp → <strong>Aparelhos conectados</strong> → <strong>Conectar um aparelho</strong> → aponte a câmera pra imagem que apareceu no Element.</p>
     `,
+    signal: `
+      <p style="margin-top:14px">Ele responde com um QR code (imagem). No celular: Signal → <strong>Configurações</strong> → <strong>Dispositivos conectados</strong> → <strong>+</strong> (vincular novo dispositivo) → aponte a câmera pra imagem que apareceu no Element.</p>
+    `,
     slack: `
       <p style="margin-top:14px">O bot vai pedir dois valores em vez de um link — puxados de uma aba do Slack já aberta e logada no navegador, sem criar nada no Slack e sem senha aqui:</p>
       <p><strong>auth_token</strong> (começa com <code>xoxc-</code>) — com o Slack aberto e logado, abra o Console do DevTools (F12) e rode:</p>
@@ -393,9 +405,9 @@ function renderPropylaia(ctx) {
   const bridgeLoginStep = `
     <p class="muted">Cada ponte tem seu próprio bot — só você fala com ele.</p>
     <div class="tabs">
-      ${['discord', 'whatsapp', 'slack'].map((t, i) => `<button type="button" class="tab-btn${i === 0 ? ' active' : ''}" data-tab="${t}">${t}</button>`).join('')}
+      ${['discord', 'whatsapp', 'slack', 'signal'].map((t, i) => `<button type="button" class="tab-btn${i === 0 ? ' active' : ''}" data-tab="${t}">${t}</button>`).join('')}
     </div>
-    ${['discord', 'whatsapp', 'slack'].map((t, i) => {
+    ${['discord', 'whatsapp', 'slack', 'signal'].map((t, i) => {
       const slot = bridgePool.getSlot(t, peer.ip);
       const botMxid = slot ? `@${slot.botUsername}:${MATRIX_DOMAIN}` : null;
       return `
@@ -413,7 +425,7 @@ function renderPropylaia(ctx) {
           <code>${escapeHtml(LOGIN_COMMANDS[t])}</code>
           <button type="button" class="btn-outline copy-btn" data-copy="${escapeHtml(LOGIN_COMMANDS[t])}">Copiar</button>
         </div>
-        <p class="muted" style="margin-top:6px">${t === 'slack' ? 'Ele vai pedir os dois valores explicados abaixo — sem link, sem senha aqui.' : `Ele responde com um link (ou QR code) pra você autorizar direto no ${t === 'discord' ? 'Discord' : 'WhatsApp'} — sem digitar senha aqui.`}</p>
+        <p class="muted" style="margin-top:6px">${t === 'slack' ? 'Ele vai pedir os dois valores explicados abaixo — sem link, sem senha aqui.' : `Ele responde com um link (ou QR code) pra você autorizar direto no ${{ discord: 'Discord', whatsapp: 'WhatsApp', signal: 'Signal' }[t]} — sem digitar senha aqui.`}</p>
         ${t !== 'slack' ? `
         <div style="margin-top:14px">
           <button type="button" class="btn-outline qr-btn" data-bridge="${t}">Ver QR code aqui</button>
@@ -480,7 +492,7 @@ Token de API (propylaia): ${peer.apiToken}</code></pre>
     {
       title: 'Configure sua ponte e conecte sua conta',
       body: `
-        <p>Para <strong>Discord, Slack ou WhatsApp</strong>, rode <code>bridgectl setup &lt;ponte&gt;</code> — já vêm pré-registrados no Synapse em lote, então isso busca sozinho suas credenciais reais (usando o token de API do passo 1) e não pede mais nada: sem "reveal", sem esperar aprovação. Pra qualquer outra ponte (ex.: Telegram, Signal, Teams), <code>setup</code> gera um registro novo do zero e o passo de registrar no servidor (mais abaixo, fora deste assistente) ainda se aplica.</p>
+        <p>Para <strong>Discord, Slack, WhatsApp ou Signal</strong>, rode <code>bridgectl setup &lt;ponte&gt;</code> — já vêm pré-registrados no Synapse em lote, então isso busca sozinho suas credenciais reais (usando o token de API do passo 1) e não pede mais nada: sem "reveal", sem esperar aprovação. Pra qualquer outra ponte (ex.: Telegram, Teams), <code>setup</code> gera um registro novo do zero e o passo de registrar no servidor (mais abaixo, fora deste assistente) ainda se aplica.</p>
         <p class="muted">No Slack especificamente, o login é por <strong>token</strong> (<code>xoxc</code>/<code>xoxd</code> caçados no DevTools do navegador) — veja o passo a passo completo logo abaixo, na aba Slack.</p>
         <p>Ligue o serviço e acompanhe o log:</p>
         <pre><code>systemctl --user enable --now mautrix-bridge@&lt;ponte&gt;
@@ -499,7 +511,7 @@ journalctl --user -u mautrix-bridge@&lt;ponte&gt; -f</code></pre>
     {
       title: 'Double puppeting',
       body: `
-        <p class="muted">Opcional, mas recomendado. Sem isso, quando você manda uma mensagem de verdade pelo Discord/Slack/WhatsApp, ela aparece no Matrix vinda de um "fantasma" da ponte (algo como <code>@discord_seuvoce:agorae.dedyn.io</code>) — não da sua conta, como se fosse outra pessoa falando.</p>
+        <p class="muted">Opcional, mas recomendado. Sem isso, quando você manda uma mensagem de verdade pelo Discord/Slack/WhatsApp/Signal, ela aparece no Matrix vinda de um "fantasma" da ponte (algo como <code>@discord_seuvoce:agorae.dedyn.io</code>) — não da sua conta, como se fosse outra pessoa falando.</p>
         <p>Isso resolve: você dá pra ponte um token de acesso da <strong>sua própria</strong> conta Matrix, e ela passa a mandar suas mensagens como você mesmo.</p>
         <p>Gere um token <strong>dedicado</strong> pra isso — não reaproveite o token da sua sessão atual do Element, usar o mesmo em dois lugares causa problema de sincronização de chave de criptografia. Como o login aqui é só por Google (sem senha), a forma de conseguir um token dedicado é abrir uma sessão nova e separada:</p>
         <ol style="margin:8px 0 0 20px; padding:0">
@@ -513,7 +525,7 @@ journalctl --user -u mautrix-bridge@&lt;ponte&gt; -f</code></pre>
         <p class="muted">Não precisa guardar esse token em lugar nenhum depois de mandar — a própria ponte já fica com ele. Se ele for revogado ou você perder o registro dele, sem problema: gere outro com o comando acima e rode <code>login-matrix</code> de novo, nada mais quebra. Não existe (nem precisa existir) um cofre separado pra isso — veja <code>docs/SERVIDOR.md</code> ("Double puppeting") pra mais detalhes e a variante automática.</p>
         <p class="muted">Esse token expira de tempos em tempos (é assim mesmo, sob MAS). Quando isso acontece, os DMs que já existiam podem sumir de "Pessoas" no Element e mensagens podem parar de decifrar — nenhum dos dois se resolve sozinho só de renovar o token. Depois de rodar <code>login-matrix</code> de novo, mande <code>sync-portal</code> na sala que quer corrigir (ou reinicie a ponte pra corrigir todas de uma vez).</p>
       `,
-      verify: `<p>Mande uma mensagem por conta própria (pelo app oficial do Discord/Slack/WhatsApp) e veja se ela aparece no Element como <strong>você</strong>, não como um fantasma da ponte.</p>`,
+      verify: `<p>Mande uma mensagem por conta própria (pelo app oficial do Discord/Slack/WhatsApp/Signal) e veja se ela aparece no Element como <strong>você</strong>, não como um fantasma da ponte.</p>`,
     },
   ];
 
@@ -872,6 +884,28 @@ router.get('/profile', (ctx) => {
   renderProfile(ctx);
 });
 
+// Shared by the save-form handler below and /profile/resync: pushes
+// whatever's currently saved in `profile` (not a fresh upload) out to
+// Matrix/Forgejo/praxis.md. Reads the avatar back off disk when the caller
+// doesn't already have the bytes in hand (the resync path — a save that
+// just uploaded a new photo already has it as `avatar`, no need to re-read
+// what it just wrote).
+async function pushProfileSync(email, { name, avatar }) {
+  let resolvedAvatar = avatar;
+  if (resolvedAvatar === undefined) {
+    const profile = profiles.get(email);
+    const avatarPath = profile && profiles.avatarPath(email);
+    resolvedAvatar = avatarPath && existsSync(avatarPath)
+      ? { buffer: readFileSync(avatarPath), ext: profile.avatarExt, contentType: profile.avatarContentType }
+      : null;
+  }
+  await Promise.all([
+    syncMatrixProfile({ email, name, avatar: resolvedAvatar }),
+    syncForgejoProfile({ email, name, avatar: resolvedAvatar }),
+    syncPraxisProfile({ email, name, avatar: resolvedAvatar }),
+  ]);
+}
+
 // The single profile-editing terminal the rest of agorae's identity flows
 // through: name + photo, saved here, then best-effort pushed out to
 // whichever other services already have an account for this email (see
@@ -893,13 +927,26 @@ router.post('/profile', upload.single('avatar'), async (ctx) => {
   }
 
   profiles.set(email, { name, avatar });
-  await Promise.all([
-    syncMatrixProfile({ email, name, avatar }),
-    syncForgejoProfile({ email, name, avatar }),
-    syncPraxisProfile({ email, name, avatar }),
-  ]);
+  await pushProfileSync(email, { name, avatar });
 
   ctx.redirect('/profile');
+});
+
+// Re-pushes the profile already saved here, without touching it — for
+// whenever the automatic push above missed a service (most commonly: the
+// person set their name/photo before ever logging into Matrix/Forgejo/
+// praxis.md with this email, so that first push had no account yet to find
+// there — see each sync module's own "no account for this email yet"
+// early return). No form fields to validate, just re-reads profiles.get
+// and tries again against whatever exists *now*.
+router.post('/profile/resync', async (ctx) => {
+  const email = sessionEmail(ctx);
+  if (!isAllowed(email)) { ctx.status = 403; return; }
+  const profile = profiles.get(email);
+  if (!profile || !profile.name) { ctx.redirect('/profile?resync=error'); return; }
+
+  await pushProfileSync(email, { name: profile.name });
+  ctx.redirect('/profile?resync=ok');
 });
 
 router.get('/avatar/:email', (ctx) => {

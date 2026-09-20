@@ -19,7 +19,7 @@ import path from 'node:path';
 // WireGuard IP is, by construction, whoever the slot belongs to. There is
 // deliberately no separate "claim"/"release" state to get out of sync with
 // wireguard.js's own bookkeeping.
-const BRIDGE_PORTS = { discord: 29334, slack: 29335, whatsapp: 29336 };
+const BRIDGE_PORTS = { discord: 29334, slack: 29335, whatsapp: 29336, signal: 29337 };
 const SUBNET_PREFIX = '10.10.0.';
 const INITIAL_POOL_SIZE = 100; // suffixes 2..101 — see docs/ADICIONAR-PONTE.md
 

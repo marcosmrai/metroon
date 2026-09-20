@@ -70,6 +70,8 @@ form label { display: block; font-size: 13px; color: var(--on-surface-variant); 
 .callout-warning { background: var(--warning-container); color: var(--warning); border-radius: 10px; padding: 14px 18px; font-size: 13px; margin-bottom: 20px; }
 .callout-warning p { color: inherit; margin: 0; }
 .callout-warning p + p { margin-top: 8px; }
+.callout-success { background: var(--success-container); color: var(--success); border-radius: 10px; padding: 14px 18px; font-size: 13px; margin-bottom: 20px; }
+.callout-success p { color: inherit; margin: 0; }
 code, pre { font-family: "Roboto Mono", ui-monospace, monospace; font-size: 12.5px; }
 pre { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; overflow-x: auto; margin: 8px 0 0; }
 code { background: var(--bg); border-radius: 4px; padding: 1px 5px; }
