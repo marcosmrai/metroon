@@ -136,6 +136,15 @@ receive_ephemeral: true
 # push_ephemeral above: only new slots get this from here on; already-issued
 # ones need the same line added by hand and Synapse restarted.
 io.element.msc4190: true
+# MSC3202 — makes Synapse include device-list changes (and one-time-key
+# counts) in the transactions it sends this appservice. Without it the
+# bridge never learns a user got a new Element session, keeps sharing
+# Megolm keys only with the devices it saw the first time, and everything
+# it bridges shows "Unable to decrypt message" on the newer session —
+# even with the homeserver-wide msc3202_transaction_extensions flag on,
+# which only takes effect for registrations declaring this. Already-issued
+# slots need the same line added by hand and Synapse restarted.
+org.matrix.msc3202: true
 `;
   }
 
