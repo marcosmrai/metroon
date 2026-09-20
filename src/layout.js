@@ -1,61 +1,67 @@
-// Same visual language as praxis.md (indigo primary, Material-ish cards/
-// pills, Roboto + Material Symbols) — trimmed to just what this small
-// server-rendered app needs, not the whole app's stylesheet.
+// Same visual language as praxis.md (azure primary on neutral grey, IBM Plex,
+// 8px controls / 12px cards, Material Symbols) — trimmed to just what this
+// small server-rendered app needs, not the whole app's stylesheet.
 const CSS = `
 :root {
   color-scheme: light;
-  --primary: #4f46e5;
+  --primary: #0079b8;
   --on-primary: #ffffff;
-  --primary-container: #e4e1ff;
-  --on-primary-container: #1c1a4d;
-  --bg: #f3f2f7;
-  --on-surface: #1c1b1f;
-  --on-surface-variant: #49454f;
+  --primary-container: #cbe7f8;
+  --on-primary-container: #002f49;
+  --bg: #ececed;
+  --on-surface: #1b1b1d;
+  --on-surface-variant: #5b5b60;
   --surface: #ffffff;
-  --border: #e1dfe8;
+  --border: #dcdcde;
   --success: #146c2e;
   --success-container: #d7f4de;
-  --warning: #7a4100;
-  --warning-container: #ffddb3;
-  --shadow-1: 0 1px 2px rgba(0,0,0,.08), 0 1px 3px rgba(0,0,0,.08);
+  --warning: #4a1c00;
+  --warning-container: #ffe0cc;
+  --selection: #ff5e00;
+  --shadow-1: 0 1px 2px rgba(0,0,0,.06), 0 1px 3px rgba(0,0,0,.10);
 }
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --primary: #b4a9ff;
-    --on-primary: #1c1330;
-    --primary-container: #362f6e;
-    --on-primary-container: #e4e1ff;
-    --bg: #121016;
-    --on-surface: #e7e0e8;
-    --on-surface-variant: #cac4d0;
-    --surface: #1d1b22;
-    --border: #34313b;
-    --success: #7ddc94;
+    --primary: #55b6ea;
+    --on-primary: #00344f;
+    --primary-container: #004b70;
+    --on-primary-container: #cbe7f8;
+    --bg: #161618;
+    --on-surface: #e6e6e8;
+    --on-surface-variant: #a9a9b0;
+    --surface: #1e1e21;
+    --border: #313135;
+    --success: #6edf8f;
     --success-container: #143820;
-    --warning: #ffb877;
-    --warning-container: #5c3600;
+    --warning: #ffdcc7;
+    --warning-container: #7a3200;
+    --shadow-1: 0 1px 2px rgba(0,0,0,.4), 0 1px 3px rgba(0,0,0,.4);
   }
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; min-height: 100%; }
-body { font-family: "Roboto", "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--on-surface); }
+::selection { background: var(--selection); color: #fff; }
+body { font-family: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif; font-size: 14px; background: var(--bg); color: var(--on-surface); }
 .wrap { max-width: 640px; margin: 0 auto; padding: 48px 20px; }
-h1 { font-size: 24px; font-weight: 700; margin: 0 0 8px; }
+h1 { font-family: "IBM Plex Serif", Georgia, serif; font-size: 24px; font-weight: 600; margin: 0 0 8px; }
 h2 { font-size: 16px; font-weight: 600; margin: 0 0 12px; }
 p { line-height: 1.5; color: var(--on-surface-variant); }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px 24px; box-shadow: var(--shadow-1); margin-bottom: 20px; }
-.btn-primary, a.btn-primary { display: inline-flex; align-items: center; gap: 8px; background: var(--primary); color: var(--on-primary); border: none; border-radius: 9999px; padding: 10px 20px; font-weight: 700; font-size: 14px; text-decoration: none; cursor: pointer; }
-.btn-outline, a.btn-outline { display: inline-flex; align-items: center; gap: 8px; background: transparent; color: var(--primary); border: 1px solid var(--border); border-radius: 9999px; padding: 9px 18px; font-weight: 500; font-size: 14px; text-decoration: none; cursor: pointer; }
+.btn-primary, a.btn-primary { display: inline-flex; align-items: center; gap: 8px; background: var(--primary); color: var(--on-primary); border: none; border-radius: 8px; padding: 8px 16px; font-weight: 600; font-size: 13px; font-family: inherit; text-decoration: none; cursor: pointer; }
+.btn-primary:hover, a.btn-primary:hover { filter: brightness(1.05); }
+.btn-outline:hover, a.btn-outline:hover { background: color-mix(in srgb, var(--primary) 10%, transparent); border-color: var(--primary); }
+.btn-primary:focus-visible, .btn-outline:focus-visible, a.btn-primary:focus-visible, a.btn-outline:focus-visible, .tab-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 30%, transparent); }
+.btn-outline, a.btn-outline { display: inline-flex; align-items: center; gap: 8px; background: transparent; color: var(--primary); border: 1px solid var(--border); border-radius: 8px; padding: 8px 16px; font-weight: 500; font-size: 13px; font-family: inherit; text-decoration: none; cursor: pointer; }
 .badge { display: inline-block; font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 9999px; background: var(--primary-container); color: var(--on-primary-container); }
 .badge-success { background: var(--success-container); color: var(--success); }
 .app-list, ul.allowlist { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
 .app-list a { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; text-decoration: none; color: var(--on-surface); font-weight: 500; }
 .app-list a:hover { background: var(--primary-container); color: var(--on-primary-container); }
 ul.allowlist li { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; }
-ul.allowlist button { background: transparent; border: 1px solid var(--border); border-radius: 9999px; padding: 4px 12px; font-size: 12px; color: var(--on-surface-variant); cursor: pointer; }
+ul.allowlist button { background: transparent; border: 1px solid var(--border); border-radius: 8px; padding: 4px 12px; font-size: 12px; color: var(--on-surface-variant); cursor: pointer; }
 form.inline { display: flex; gap: 8px; margin-top: 8px; }
-input[type=email] { flex: 1; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--on-surface); font-size: 14px; }
+input[type=email] { flex: 1; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--on-surface); font-size: 14px; }
 .muted { color: var(--on-surface-variant); font-size: 13px; }
 .profile-summary { display: flex; align-items: center; gap: 16px; margin-bottom: 16px; }
 .avatar-preview, .avatar-placeholder { width: 64px; height: 64px; border-radius: 50%; object-fit: cover; flex-shrink: 0; background: var(--primary-container); }
@@ -72,13 +78,14 @@ form label { display: block; font-size: 13px; color: var(--on-surface-variant); 
 .callout-warning p + p { margin-top: 8px; }
 .callout-success { background: var(--success-container); color: var(--success); border-radius: 10px; padding: 14px 18px; font-size: 13px; margin-bottom: 20px; }
 .callout-success p { color: inherit; margin: 0; }
-code, pre { font-family: "Roboto Mono", ui-monospace, monospace; font-size: 12.5px; }
+code, pre { font-family: "IBM Plex Mono", ui-monospace, "SF Mono", Consolas, monospace; font-size: 12.5px; }
 pre { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; overflow-x: auto; margin: 8px 0 0; }
 code { background: var(--bg); border-radius: 4px; padding: 1px 5px; }
 pre code { background: none; padding: 0; }
-form label input[type=text], form label input[type=file], form label textarea { display: block; width: 100%; margin-top: 4px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--on-surface); font-size: 14px; box-sizing: border-box; }
-form label textarea { font-family: "Roboto Mono", ui-monospace, monospace; font-size: 12.5px; resize: vertical; }
+form label input[type=text], form label input[type=file], form label textarea { display: block; width: 100%; margin-top: 4px; padding: 6px 8px; font-family: inherit; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--on-surface); font-size: 14px; box-sizing: border-box; }
+form label textarea { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 12.5px; resize: vertical; }
 form label input[type=file] { padding: 6px; }
+input:focus, textarea:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 22%, transparent); }
 .material-symbols-outlined { font-family: "Material Symbols Outlined"; font-weight: normal; font-style: normal; font-size: 20px; line-height: 1; vertical-align: middle; }
 .wizard-progress { display: flex; align-items: center; gap: 4px; margin-bottom: 4px; flex-wrap: wrap; }
 .wizard-progress button { background: transparent; border: none; cursor: pointer; padding: 4px; }
@@ -115,7 +122,7 @@ export function layout(title, bodyHtml) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)} — metroon</title>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Serif:wght@500;600&display=swap">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20,400,0,0&display=block">
 <style>${CSS}</style>
 </head>
