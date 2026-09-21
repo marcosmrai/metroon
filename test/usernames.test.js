@@ -87,3 +87,14 @@ test('suggestFromEmail cleans the local part', () => {
   assert.equal(suggestFromEmail('Marcos.M+tag@x.org'), 'marcos.mtag');
   assert.equal(suggestFromEmail('__x@y.org'), 'x');
 });
+
+test('a running allowlist picks up changes made by another process', () => {
+  const file = tmp();
+  const server = new Allowlist(file, KEY);
+  server.add('ana@x.org');
+  const cli = new Allowlist(file, KEY);
+  cli.setUsername('ana@x.org', 'ana');
+  assert.equal(server.usernameOf('ana@x.org'), 'ana');
+  server.add('bia@x.org'); // must not drop the name the other process wrote
+  assert.equal(new Allowlist(file, KEY).usernameOf('ana@x.org'), 'ana');
+});

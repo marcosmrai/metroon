@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 
 // The list of emails allowed into agorae, encrypted at rest with AES-256-GCM
 // under a key that lives only in the deploy's vars.yml (never in this repo,
@@ -21,11 +21,20 @@ export class Allowlist {
     }
     this.emails = new Set();
     this.usernames = new Map();
+    this.loadedMtime = 0;
     this._load();
+  }
+
+  // The file can also be changed from outside the server process (the
+  // src/*.js maintenance commands), so every public method first picks up a
+  // newer copy instead of trusting what was read at startup.
+  _refresh() {
+    if (existsSync(this.path) && statSync(this.path).mtimeMs !== this.loadedMtime) this._load();
   }
 
   _load() {
     if (!existsSync(this.path)) return;
+    this.loadedMtime = statSync(this.path).mtimeMs;
     const { iv, tag, data } = JSON.parse(readFileSync(this.path, 'utf8'));
     const decipher = createDecipheriv('aes-256-gcm', this.key, Buffer.from(iv, 'base64'));
     decipher.setAuthTag(Buffer.from(tag, 'base64'));
@@ -50,36 +59,44 @@ export class Allowlist {
       tag: tag.toString('base64'),
       data: data.toString('base64'),
     }), { mode: 0o600 });
+    this.loadedMtime = statSync(this.path).mtimeMs;
   }
 
   has(email) {
+    this._refresh();
     return this.emails.has(email.toLowerCase());
   }
 
   add(email) {
+    this._refresh();
     this.emails.add(email.toLowerCase());
     this._save();
   }
 
   remove(email) {
+    this._refresh();
     this.emails.delete(email.toLowerCase());
     this._save();
   }
 
   list() {
+    this._refresh();
     return [...this.emails].sort();
   }
 
   usernameOf(email) {
+    this._refresh();
     return this.usernames.get(email.toLowerCase()) || null;
   }
 
   emailOfUsername(username) {
+    this._refresh();
     for (const [email, name] of this.usernames) if (name === username) return email;
     return null;
   }
 
   setUsername(email, username) {
+    this._refresh();
     this.usernames.set(email.toLowerCase(), username);
     this._save();
   }

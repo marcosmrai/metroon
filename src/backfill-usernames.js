@@ -5,10 +5,9 @@
 //
 //   docker exec metroon node src/backfill-usernames.js            # preview
 //   docker exec metroon node src/backfill-usernames.js --apply
-//   docker restart metroon                                        # after --apply
 //
-// The restart matters: the running server keeps the allowlist in memory and
-// would otherwise write its old copy (without these names) back to disk.
+// The running server notices the file changed (Allowlist._refresh), so no
+// restart is needed.
 import { Allowlist } from './allowlist.js';
 import { findUserId } from './matrix-sync.js';
 
