@@ -102,7 +102,15 @@ export class BridgePool {
     this._save();
   }
 
-  formatRegistrationYaml(slot) {
+  // ownerMxid, when known, adds a NON-exclusive namespace for exactly that
+  // one account: it's what lets the slot's own as_token act as its owner
+  // (double puppeting, docs/ADICIONAR-PONTE.md) — and nobody else. The copy
+  // the person keeps is only a mirror; what makes it work is the same line in
+  // the server's copy (agorae/playbooks/bridge-owner-namespace.yml).
+  formatRegistrationYaml(slot, ownerMxid = null) {
+    const ownerNamespace = ownerMxid
+      ? `    - exclusive: false\n      regex: '${ownerMxid.replace(/\./g, '\\.')}'\n`
+      : '';
     return `id: ${slot.id}
 url: ${slot.url}
 as_token: "${slot.as_token}"
@@ -112,7 +120,7 @@ namespaces:
   users:
     - exclusive: true
       regex: '@${slot.usernameLocalpartRegex}:agorae\\.dedyn\\.io'
-  aliases: []
+${ownerNamespace}  aliases: []
   rooms: []
 rate_limited: false
 # MSC2409 to-device push — without this Synapse never delivers the Olm/

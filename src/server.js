@@ -848,7 +848,7 @@ router.get('/api/bridge-pool/:bridgeType', async (ctx) => {
     bot_username: slot.botUsername,
     domain: MATRIX_DOMAIN,
     owner_mxid: ownerMxid,
-    registration_yaml: bridgePool.formatRegistrationYaml(slot),
+    registration_yaml: bridgePool.formatRegistrationYaml(slot, ownerMxid),
   };
 });
 
