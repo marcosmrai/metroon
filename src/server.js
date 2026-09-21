@@ -10,9 +10,10 @@ import { syncPraxisProfile } from './praxis-sync.js';
 import { googleAuthUrl, googleExchangeCode } from './google.js';
 import { loadOrCreateJwks } from './jwks.js';
 import { escapeHtml, layout } from './layout.js';
-import { syncMatrixProfile, findUserId } from './matrix-sync.js';
+import { syncMatrixProfile, findUserId, matrixUsernameTaken } from './matrix-sync.js';
 import { Profiles } from './profiles.js';
 import { SignupRequests } from './signup.js';
+import { USERNAME_HINT, checkUsername, suggestFromEmail } from './usernames.js';
 import { WireguardPeers, isValidWireguardPublicKey, syncPeerToHost } from './wireguard.js';
 import { BridgePool } from './bridge-pool.js';
 
@@ -59,7 +60,7 @@ const provider = new Provider(ISSUER, {
   claims: {
     openid: ['sub'],
     email: ['email', 'email_verified'],
-    profile: ['name', 'picture'],
+    profile: ['name', 'picture', 'preferred_username'],
   },
   features: {
     devInteractions: { enabled: false },
@@ -73,6 +74,9 @@ const provider = new Provider(ISSUER, {
           sub: id,
           email: id,
           email_verified: true,
+          // MAS forces this onto the Matrix account when it's created (the
+          // `localpart` import in vars.yml), so it must always be present.
+          preferred_username: allowlist.usernameOf(id) || suggestFromEmail(id),
           ...(profile?.name ? { name: profile.name } : {}),
           ...(profile?.avatarExt ? { picture: `${ISSUER}/avatar/${encodeURIComponent(id)}` } : {}),
         };
@@ -147,6 +151,24 @@ function isAllowed(email) {
 
 function isAdminSession(ctx) {
   return sessionEmail(ctx) === adminEmailLower;
+}
+
+const usernameMatrix = {
+  isTaken: matrixUsernameTaken,
+  ownedBy: async (username, email) => (await findUserId(email)) === `@${username}:${MATRIX_DOMAIN}`,
+};
+
+// Everything that can turn down a name, in one call — see usernames.js. A
+// MAS outage is reported as such (never treated as "free").
+async function checkUsernameFor(raw, email, ignoreRequestId = null) {
+  try {
+    return await checkUsername(raw, {
+      email, allowlist, signups, bridgeTypes: bridgePool.bridgeTypes(), matrix: usernameMatrix, ignoreRequestId,
+    });
+  } catch (err) {
+    console.error('username check failed:', err);
+    return { ok: false, username: String(raw || '').trim().toLowerCase(), reason: 'Não consegui consultar o Matrix para conferir o nome de usuário — tente de novo em instantes.', transient: true };
+  }
 }
 
 function renderHome(ctx) {
@@ -244,7 +266,7 @@ function renderProfile(ctx) {
 
 function renderAdmin(ctx) {
   const rows = allowlist.list().map((email) => `
-    <li>${escapeHtml(email)}
+    <li>${escapeHtml(email)} <span class="muted">${allowlist.usernameOf(email) ? `@${escapeHtml(allowlist.usernameOf(email))}` : 'sem usuário definido'}</span>
       <form method="post" action="/admin/remove" style="display:inline">
         <input type="hidden" name="email" value="${escapeHtml(email)}">
         <button type="submit">remover</button>
@@ -294,13 +316,16 @@ function renderAdmin(ctx) {
     </li>`).join('');
 
   ctx.type = 'html';
+  const adminError = typeof ctx.query.error === 'string' ? ctx.query.error : null;
   ctx.body = layout('metroon admin', `
+    ${adminError ? `<div class="callout-warning"><p>${escapeHtml(adminError)}</p></div>` : ''}
     <h1>Allowlist</h1>
     <p class="muted">E-mails abaixo (além de ${escapeHtml(ADMIN_EMAIL)}, sempre permitido) podem entrar em qualquer serviço da agorae.</p>
     <div class="card">
       <ul class="allowlist">${rows || '<li class="muted">ninguém mais ainda</li>'}</ul>
       <form class="inline" method="post" action="/admin/add">
         <input type="email" name="email" placeholder="alguem@exemplo.com" required>
+        <input type="text" name="username" placeholder="usuário no Matrix" pattern="[a-z0-9][a-z0-9._-]{1,31}" title="${escapeHtml(USERNAME_HINT)}" required>
         <button type="submit" class="btn-primary">adicionar</button>
       </form>
     </div>
@@ -1065,6 +1090,28 @@ router.get('/signup/:token/start', (ctx) => {
   ctx.redirect(googleAuthUrl({ clientId: GOOGLE_CLIENT_ID, redirectUri: GOOGLE_REDIRECT_URI, state }));
 });
 
+function renderSignupForm(ctx, verified, { error = null, name = '', username = '' } = {}) {
+  ctx.type = 'html';
+  ctx.body = layout('cadastro', `
+    <h1>Complete seu cadastro</h1>
+    <div class="card">
+      ${error ? `<div class="callout-warning"><p>${escapeHtml(error)}</p></div>` : ''}
+      <p class="muted">Identidade confirmada: <strong>${escapeHtml(verified.email)}</strong></p>
+      <form method="post" action="/signup/${ctx.params.token}/submit">
+        <label>Nome completo
+          <input type="text" name="name" value="${escapeHtml(name)}" required>
+        </label>
+        <label>Nome de usuário desejado (para o stoa/Element)
+          <input type="text" name="username" value="${escapeHtml(username)}" pattern="[a-z0-9][a-z0-9._-]{1,31}" title="${escapeHtml(USERNAME_HINT)}" required>
+        </label>
+        <p class="muted">${escapeHtml(USERNAME_HINT)}. Depois de criada a conta, esse nome não muda.</p>
+        <button type="submit" class="btn-primary">Enviar para aprovação</button>
+      </form>
+      <p class="muted">Um administrador vai revisar seu pedido — você só tem acesso depois que ele(a) aprovar.</p>
+    </div>
+  `);
+}
+
 router.get('/signup/:token/form', (ctx) => {
   const verified = getSignupVerified(ctx);
   ctx.type = 'html';
@@ -1076,25 +1123,10 @@ router.get('/signup/:token/form', (ctx) => {
     ctx.body = layout('cadastro', `<h1>Link inválido</h1><p class="muted">Este link de cadastro não está mais disponível.</p>`);
     return;
   }
-  ctx.body = layout('cadastro', `
-    <h1>Complete seu cadastro</h1>
-    <div class="card">
-      <p class="muted">Identidade confirmada: <strong>${escapeHtml(verified.email)}</strong></p>
-      <form method="post" action="/signup/${ctx.params.token}/submit">
-        <label>Nome completo
-          <input type="text" name="name" required>
-        </label>
-        <label>Nome de usuário desejado (para o stoa/Element)
-          <input type="text" name="username" pattern="[a-z0-9._-]+" title="letras minúsculas, números, ponto, hífen ou underscore" required>
-        </label>
-        <button type="submit" class="btn-primary">Enviar para aprovação</button>
-      </form>
-      <p class="muted">Um administrador vai revisar seu pedido — você só tem acesso depois que ele(a) aprovar.</p>
-    </div>
-  `);
+  renderSignupForm(ctx, verified);
 });
 
-router.post('/signup/:token/submit', bodyParser(), (ctx) => {
+router.post('/signup/:token/submit', bodyParser(), async (ctx) => {
   const verified = getSignupVerified(ctx);
   ctx.type = 'html';
   if (!verified || verified.token !== ctx.params.token) {
@@ -1108,12 +1140,19 @@ router.post('/signup/:token/submit', bodyParser(), (ctx) => {
     return;
   }
   const name = (ctx.request.body.name || '').trim();
-  const username = (ctx.request.body.username || '').trim().toLowerCase();
-  if (!name || !username) {
+  const requestedUsername = (ctx.request.body.username || '').trim().toLowerCase();
+  if (!name || !requestedUsername) {
     ctx.status = 400;
     ctx.body = layout('cadastro', `<h1>Faltou algo</h1><p class="muted">Nome e nome de usuário são obrigatórios.</p>`);
     return;
   }
+  const check = await checkUsernameFor(requestedUsername, verified.email);
+  if (!check.ok) {
+    ctx.status = check.transient ? 502 : 409;
+    renderSignupForm(ctx, verified, { error: check.reason, name, username: requestedUsername });
+    return;
+  }
+  const username = check.username;
   signups.addRequest({ linkToken: ctx.params.token, email: verified.email, name, username });
   signups.consumeLink(ctx.params.token);
   ctx.cookies.set('metroon.signup-verified', '', { maxAge: 0 });
@@ -1139,11 +1178,19 @@ router.post('/admin/signup-links/:token/revoke', bodyParser(), (ctx) => {
   ctx.redirect('/admin');
 });
 
-router.post('/admin/requests/:id/approve', bodyParser(), (ctx) => {
+router.post('/admin/requests/:id/approve', bodyParser(), async (ctx) => {
   if (!isAdminSession(ctx)) { ctx.status = 403; return; }
   const req = signups.getRequest(ctx.params.id);
   if (req && req.status === 'pending') {
+    // Re-checked here, not just at submission: the name may have been taken
+    // in the meantime (an account made by hand, another approval).
+    const check = await checkUsernameFor(req.username, req.email, req.id);
+    if (!check.ok) {
+      ctx.redirect(`/admin?error=${encodeURIComponent(`Não aprovado (${req.email}): ${check.reason}`)}`);
+      return;
+    }
     allowlist.add(req.email);
+    allowlist.setUsername(req.email, check.username);
     profiles.set(req.email, { name: req.name, avatar: null });
     signups.setRequestStatus(req.id, 'approved');
   }
@@ -1181,10 +1228,20 @@ router.post('/admin/bridge-pool/:bridgeType/expand', bodyParser(), (ctx) => {
   ctx.redirect('/admin');
 });
 
-router.post('/admin/add', bodyParser(), (ctx) => {
+router.post('/admin/add', bodyParser(), async (ctx) => {
   if (!isAdminSession(ctx)) { ctx.status = 403; return; }
   const email = (ctx.request.body.email || '').trim().toLowerCase();
-  if (email) allowlist.add(email);
+  if (!email) { ctx.redirect('/admin'); return; }
+  // An email that already has a name keeps it (adding again is harmless);
+  // a new one must come with a name that passes the same checks as a signup.
+  const existing = allowlist.usernameOf(email);
+  const check = await checkUsernameFor(existing || ctx.request.body.username, email);
+  if (!check.ok) {
+    ctx.redirect(`/admin?error=${encodeURIComponent(`Não adicionado (${email}): ${check.reason}`)}`);
+    return;
+  }
+  allowlist.add(email);
+  allowlist.setUsername(email, check.username);
   ctx.redirect('/admin');
 });
 

@@ -46,6 +46,21 @@ export async function findUserId(email) {
   return `@${user.attributes.username}:${MATRIX_DOMAIN}`;
 }
 
+// True when MAS already has an account with this localpart — deactivated
+// ones included, since MAS never hands a name out twice. Throws when MAS
+// can't be asked (never answers "free" on a failure); with no MAS
+// configured at all there's nothing to collide with.
+export async function matrixUsernameTaken(username) {
+  if (!MAS_URL) return false;
+  const adminToken = await masAdminToken();
+  const res = await fetch(`${MAS_URL}/api/admin/v1/users/by-username/${encodeURIComponent(username)}`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  if (res.status === 404) return false;
+  if (!res.ok) throw new Error(`MAS username lookup failed: ${res.status}`);
+  return true;
+}
+
 async function masAdminToken() {
   const res = await fetch(`${MAS_URL}/oauth2/token`, {
     method: 'POST',

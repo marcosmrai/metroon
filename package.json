@@ -5,6 +5,9 @@
   "type": "module",
   "description": "agorae's access registry: Google login + an admin-managed, encrypted-at-rest email allowlist, exposed as a real OIDC provider for other services to authenticate against.",
   "main": "src/server.js",
+  "scripts": {
+    "test": "node --test test/"
+  },
   "dependencies": {
     "@koa/bodyparser": "^5.1.1",
     "@koa/multer": "^4.0.0",

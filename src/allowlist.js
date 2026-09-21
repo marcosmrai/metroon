@@ -5,6 +5,13 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 // under a key that lives only in the deploy's vars.yml (never in this repo,
 // never in plaintext on disk) — this is the registry the whole service
 // exists for, so it doesn't sit in a plain JSON file on the server.
+//
+// Besides the emails it also holds each person's Matrix username (email ->
+// username): metroon is the one place that decides it, and hands it to MAS
+// as the `preferred_username` claim. The map is kept apart from the list on
+// purpose — the admin has a username without being "on" the list — and a
+// username stays reserved after its email is removed, because the Matrix
+// account it named still exists.
 export class Allowlist {
   constructor(path, keyHex) {
     this.path = path;
@@ -13,6 +20,7 @@ export class Allowlist {
       throw new Error('ALLOWLIST_KEY must be 32 bytes hex-encoded (64 hex chars)');
     }
     this.emails = new Set();
+    this.usernames = new Map();
     this._load();
   }
 
@@ -22,13 +30,20 @@ export class Allowlist {
     const decipher = createDecipheriv('aes-256-gcm', this.key, Buffer.from(iv, 'base64'));
     decipher.setAuthTag(Buffer.from(tag, 'base64'));
     const plain = Buffer.concat([decipher.update(Buffer.from(data, 'base64')), decipher.final()]);
-    this.emails = new Set(JSON.parse(plain.toString('utf8')));
+    const parsed = JSON.parse(plain.toString('utf8'));
+    // Older files are a bare array of emails.
+    const emails = Array.isArray(parsed) ? parsed : parsed.emails;
+    this.emails = new Set(emails);
+    this.usernames = new Map(Object.entries(Array.isArray(parsed) ? {} : parsed.usernames || {}));
   }
 
   _save() {
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', this.key, iv);
-    const data = Buffer.concat([cipher.update(JSON.stringify([...this.emails])), cipher.final()]);
+    const data = Buffer.concat([cipher.update(JSON.stringify({
+      emails: [...this.emails],
+      usernames: Object.fromEntries(this.usernames),
+    })), cipher.final()]);
     const tag = cipher.getAuthTag();
     writeFileSync(this.path, JSON.stringify({
       iv: iv.toString('base64'),
@@ -53,5 +68,19 @@ export class Allowlist {
 
   list() {
     return [...this.emails].sort();
+  }
+
+  usernameOf(email) {
+    return this.usernames.get(email.toLowerCase()) || null;
+  }
+
+  emailOfUsername(username) {
+    for (const [email, name] of this.usernames) if (name === username) return email;
+    return null;
+  }
+
+  setUsername(email, username) {
+    this.usernames.set(email.toLowerCase(), username);
+    this._save();
   }
 }

@@ -167,15 +167,32 @@ cadastra — mas nunca automaticamente:
    dá acesso sozinho, por construção.
 2. Verificada, a pessoa preenche nome completo e o username Matrix
    desejado, e envia — vira um **pedido pendente** (visível em `/admin`),
-   consumindo um uso do link.
+   consumindo um uso do link. O username é conferido já aqui (formato,
+   nomes reservados, duplicados) e de novo na aprovação.
 3. Um admin revisa ali e clica **aprovar** (o único gatilho real de
    `allowlist.add`) ou **rejeitar**. Aprovar também semeia o nome de
-   exibição do perfil metroon a partir do que a pessoa digitou.
+   exibição do perfil metroon a partir do que a pessoa digitou e grava o
+   username junto ao e-mail na allowlist.
 
-O username pedido fica só como referência do admin — não é wired em
-nenhum provisionamento de conta Matrix/MAS; os próprios `claims_imports`
-do MAS já deixam a pessoa confirmar/editar o localpart no primeiro login
-de verdade.
+### O username Matrix é decidido aqui
+
+O metroon é quem decide o username, e o MAS é obrigado a usá-lo: o claim
+`preferred_username` do OIDC sai da allowlist (`allowlist.usernameOf`), e o
+`claims_imports.localpart` do MAS está em `action: force`, então a pessoa
+não escolhe nada no primeiro login do Element (ver `docs/METROON.md` no
+agorae). Isso vale só na **criação** da conta; contas que já existem não
+mudam (`src/backfill-usernames.js` grava o nome real delas).
+
+Regras (`src/usernames.js`): 2 a 32 caracteres, `[a-z0-9._-]`, começando por
+letra ou número; nomes reservados (`admin`, `metroon`… e tudo que começa com
+`<tipo>_` ou `<tipo>bot`, de cada tipo de ponte). Um nome é recusado se já
+está na allowlist com outro e-mail, se outro pedido pendente/aprovado o
+usa, ou se o MAS já tem uma conta com ele (inclusive desativada). Se o MAS
+não responde, o pedido é recusado com "tente de novo" — nunca tratado como
+"livre". Um username fica reservado mesmo depois de remover o e-mail, porque
+a conta Matrix continua existindo.
+
+`npm test` roda os testes (`node --test`).
 
 ### propylaia — três peças independentes
 
