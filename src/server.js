@@ -16,6 +16,7 @@ import { SignupRequests } from './signup.js';
 import { USERNAME_HINT, checkUsername, suggestFromEmail } from './usernames.js';
 import { WireguardPeers, isValidWireguardPublicKey, syncPeerToHost } from './wireguard.js';
 import { BridgePool } from './bridge-pool.js';
+import { BridgeReleases, releaseStatus, slotOfIp } from './releases.js';
 
 // The literal command each bridge type's bot understands to kick off its own
 // login flow — sent by hand in the bot's own chat, not automated by metroon
@@ -47,6 +48,7 @@ const profiles = new Profiles(DATA_DIR);
 const signups = new SignupRequests(DATA_DIR);
 const wireguardPeers = new WireguardPeers(DATA_DIR);
 const bridgePool = new BridgePool(DATA_DIR);
+const bridgeReleases = new BridgeReleases(DATA_DIR);
 const GOOGLE_REDIRECT_URI = `${ISSUER}/google/callback`;
 const adminEmailLower = ADMIN_EMAIL.toLowerCase();
 const SESSION_MAX_AGE = 30 * 24 * 60 * 60 * 1000; // 30 days — long-lived on purpose, see /login
@@ -315,6 +317,14 @@ function renderAdmin(ctx) {
       </span>
     </li>`).join('');
 
+  const releaseInfo = releaseStatus({ peers: wireguardPeers, allowlist, releases: bridgeReleases });
+  const releaseRow = (item, note) => `<li><span><strong>${escapeHtml(item.email)}</strong> ${item.owner ? `<span class="muted">→ @${escapeHtml(item.owner)}, slot ${item.slot}</span>` : `<span class="muted">slot ${item.slot}</span>`}</span><span class="muted">${escapeHtml(note)}</span></li>`;
+  const releaseRows = [
+    ...releaseInfo.pending.map((i) => releaseRow(i, 'aguardando')),
+    ...releaseInfo.blocked.map((i) => releaseRow(i, i.reason)),
+    ...releaseInfo.released.map((i) => releaseRow(i, `liberado ${new Date(i.releasedAt).toLocaleString('pt-BR')}`)),
+  ].join('');
+
   ctx.type = 'html';
   const adminError = typeof ctx.query.error === 'string' ? ctx.query.error : null;
   ctx.body = layout('metroon admin', `
@@ -348,6 +358,11 @@ function renderAdmin(ctx) {
       <h2>Chaves WireGuard (propylaia)</h2>
       <p class="muted">Cada pessoa reserva seu IP e cola sua chave pública em <code>/propylaia</code> — já é aplicada automaticamente no servidor nesse momento (ver roles/wireguard), sem precisar editar <code>wg0.conf</code> à mão. Esta lista é só para conferência.</p>
       <ul class="allowlist">${wireguardRows || '<li class="muted">ninguém registrou uma chave ainda</li>'}</ul>
+    </div>
+    <div class="card">
+      <h2>Liberação de pontes</h2>
+      <p class="muted">Quem já reservou o IP de VPN e precisa que o servidor conheça a sua conta antes de as pontes funcionarem com double puppeting. ${releaseInfo.pending.length ? `<strong>${releaseInfo.pending.length} aguardando</strong> — no seu notebook, em <code>agorae/</code>: <code>ansible-playbook playbooks/liberar-pontes.yml</code>.` : 'Ninguém aguardando.'} Até a liberação, o <code>bridgectl setup</code> da pessoa recebe "aguardando liberação".</p>
+      <ul class="allowlist">${releaseRows || '<li class="muted">ninguém reservou IP ainda</li>'}</ul>
     </div>
     <div class="card">
       <h2>Pool de pontes (propylaia)</h2>
@@ -427,7 +442,10 @@ function renderPropylaia(ctx) {
   // themselves — metroon never acts on their behalf or holds a token for
   // this. Each bot is looked up straight from the local pool file, keyed by
   // the student's own WireGuard IP — no Matrix call needed to show this.
+  const ownerName = allowlist.usernameOf(email);
+  const bridgesReleased = !!ownerName && bridgeReleases.isReleased(email, ownerName, slotOfIp(peer.ip));
   const bridgeLoginStep = `
+    ${bridgesReleased ? '' : `<div class="callout-warning"><p><strong>Aguardando liberação do administrador.</strong> ${ownerName ? 'O servidor ainda não conhece a sua conta para as pontes' : 'Ainda não há um nome de usuário Matrix definido para você'} — até lá o <code>bridgectl setup</code> vai avisar que está aguardando. Avise o administrador.</p></div>`}
     <p class="muted">Cada ponte tem seu próprio bot — só você fala com ele.</p>
     <div class="tabs">
       ${['discord', 'whatsapp', 'slack', 'signal'].map((t, i) => `<button type="button" class="tab-btn${i === 0 ? ' active' : ''}" data-tab="${t}">${t}</button>`).join('')}
@@ -835,6 +853,16 @@ router.get('/api/bridge-pool/:bridgeType', async (ctx) => {
     ctx.status = 409;
     ctx.type = 'json';
     ctx.body = { error: 'ainda não existe conta Matrix para o seu e-mail — entre no Element pelo menos uma vez e tente de novo' };
+    return;
+  }
+  // The slot only works with double puppeting once the admin's playbook has
+  // told the server about this account (docs/ADICIONAR-PONTE.md), so hand it
+  // out only then: 423 rather than 409, which bridgectl reads as "pool full".
+  const ownerLocalpart = ownerMxid.replace(/^@/, '').split(':')[0];
+  if (!bridgeReleases.isReleased(email, ownerLocalpart, slotOfIp(peer.ip))) {
+    ctx.status = 423;
+    ctx.type = 'json';
+    ctx.body = { error: 'aguardando liberação do administrador — o servidor ainda não conhece a sua conta para as pontes. Avise o administrador e rode "bridgectl setup" de novo depois.' };
     return;
   }
   bridgePool.markClaimed(bridgeType, peer.ip, email);
