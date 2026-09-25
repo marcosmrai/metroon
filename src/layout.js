@@ -106,9 +106,14 @@ input:focus, textarea:focus { outline: none; border-color: var(--primary); box-s
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
 .tabs .tab-btn { background: transparent; border: none; border-bottom: 2px solid transparent; padding: 8px 14px; font-weight: 500; font-size: 14px; color: var(--on-surface-variant); cursor: pointer; text-transform: capitalize; }
 .tabs .tab-btn.active { color: var(--primary); border-bottom-color: var(--primary); }
+.agorae-home { position: fixed; top: 12px; left: 12px; width: 40px; height: 40px; padding: 8px; border-radius: 50%; color: var(--primary); background: var(--surface); box-shadow: var(--shadow-1, 0 1px 3px rgba(0,0,0,.2)); display: inline-flex; z-index: 10; }
+.agorae-home:hover, .agorae-home:focus-visible { background: var(--primary-container); outline: none; }
+.agorae-home svg { width: 100%; height: 100%; }
 .tab-panel { display: none; }
 .tab-panel.active { display: block; }
 `;
+
+export const AGORAE_HOME = `<a class="agorae-home" href="https://agorae.dedyn.io" title="agorae — voltar à página inicial" aria-label="agorae"><svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><circle cx="16" cy="5" r="2.3" fill="#ff5e00"/><circle cx="23.78" cy="8.22" r="2.3" fill="currentColor"/><circle cx="27" cy="16" r="2.3" fill="currentColor"/><circle cx="23.78" cy="23.78" r="2.3" fill="currentColor"/><circle cx="16" cy="27" r="2.3" fill="currentColor"/><circle cx="8.22" cy="23.78" r="2.3" fill="currentColor"/><circle cx="5" cy="16" r="2.3" fill="currentColor"/><circle cx="8.22" cy="8.22" r="2.3" fill="currentColor"/></svg></a>`;
 
 export function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -121,12 +126,14 @@ export function layout(title, bodyHtml) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)} — metroon</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg viewBox='0 0 32 32' xmlns='http://www.w3.org/2000/svg'><circle cx='16' cy='5' r='2.3' fill='%23ff5e00'/><circle cx='23.78' cy='8.22' r='2.3' fill='%230079b8'/><circle cx='27' cy='16' r='2.3' fill='%230079b8'/><circle cx='23.78' cy='23.78' r='2.3' fill='%230079b8'/><circle cx='16' cy='27' r='2.3' fill='%230079b8'/><circle cx='8.22' cy='23.78' r='2.3' fill='%230079b8'/><circle cx='5' cy='16' r='2.3' fill='%230079b8'/><circle cx='8.22' cy='8.22' r='2.3' fill='%230079b8'/></svg>">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Serif:wght@500;600&display=swap">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20,400,0,0&display=block">
 <style>${CSS}</style>
 </head>
 <body>
+${AGORAE_HOME}
 <main class="wrap">${bodyHtml}</main>
 </body>
 </html>`;
