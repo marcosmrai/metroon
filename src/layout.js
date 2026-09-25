@@ -121,7 +121,7 @@ export function layout(title, bodyHtml) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)} — metroon</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg viewBox='0 0 32 32' xmlns='http://www.w3.org/2000/svg' aria-hidden='true'><path d='M16 3 27 7v8c0 7-4.5 11.5-11 14C9.5 26.5 5 22 5 15V7z' fill='%230079b8'/><circle cx='16' cy='12.6' r='3.1' fill='%23ff5e00'/><path d='M10.6 22.4C11.2 19.2 13.3 17.6 16 17.6s4.8 1.6 5.4 4.8z' fill='%23ff5e00'/></svg>">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg viewBox='0 0 32 32' xmlns='http://www.w3.org/2000/svg' aria-hidden='true'><path d='M16 3 27 7v8c0 7-4.5 11.5-11 14C9.5 26.5 5 22 5 15V7z' fill='%230079b8'/><circle cx='16' cy='12.6' r='3.1' fill='%23f4a261'/><path d='M10.6 22.4C11.2 19.2 13.3 17.6 16 17.6s4.8 1.6 5.4 4.8z' fill='%23f4a261'/></svg>">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Serif:wght@500;600&display=swap">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20,400,0,0&display=block">
