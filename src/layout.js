@@ -68,6 +68,9 @@ ul.allowlist li { display: flex; align-items: center; justify-content: space-bet
 .fields { display: flex; flex-direction: column; gap: 10px; }
 .field { display: grid; grid-template-columns: 140px 1fr; gap: 12px; align-items: baseline; }
 .field > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.inactive-links { margin-top: 10px; }
+.inactive-links summary { cursor: pointer; }
+.inactive-links ul.allowlist { margin-top: 8px; opacity: .75; }
 ul.allowlist button { background: transparent; border: 1px solid var(--border); border-radius: 8px; padding: 4px 12px; font-size: 12px; color: var(--on-surface-variant); cursor: pointer; }
 form.inline { display: flex; gap: 8px; margin-top: 8px; }
 input[type=email] { flex: 1; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--on-surface); font-size: 14px; }

@@ -362,7 +362,7 @@ function renderAdmin(ctx) {
       </span>
     </li>`).join('');
 
-  const linkRows = signups.listLinks().map((link) => `
+  const linkRow = (link) => `
     <li>
       <span><code>${ISSUER}/signup/${link.token}</code>
         <span class="badge${link.status === 'active' ? ' badge-success' : ''}">${signupStatusLabel(link.status)}</span>
@@ -372,7 +372,18 @@ function renderAdmin(ctx) {
       <form method="post" action="/admin/signup-links/${link.token}/revoke" style="display:inline">
         <button type="submit">revogar</button>
       </form>` : ''}
-    </li>`).join('');
+    </li>`;
+  // Only the links that still work are listed; expired, used-up and revoked
+  // ones stay out of the way under a collapsed line (nothing is deleted).
+  const allLinks = signups.listLinks();
+  const activeLinks = allLinks.filter((link) => link.status === 'active');
+  const inactiveLinks = allLinks.filter((link) => link.status !== 'active');
+  const linkRows = activeLinks.map(linkRow).join('');
+  const inactiveLinksHtml = inactiveLinks.length ? `
+      <details class="inactive-links">
+        <summary class="muted">${inactiveLinks.length} ${inactiveLinks.length === 1 ? 'link expirado, esgotado ou revogado' : 'links expirados, esgotados ou revogados'}</summary>
+        <ul class="allowlist">${inactiveLinks.map(linkRow).join('')}</ul>
+      </details>` : '';
 
   const wireguardRows = wireguardPeers.listWithKeys().map((peer) => `
     <li>
@@ -421,7 +432,8 @@ function renderAdmin(ctx) {
     <div class="card">
       <h2>Links de cadastro</h2>
       <p class="muted">Cada link vale só para o número de usos e o prazo definidos ao criá-lo.</p>
-      <ul class="allowlist">${linkRows || '<li class="muted">nenhum link criado ainda</li>'}</ul>
+      <ul class="allowlist">${linkRows || `<li class="muted">${allLinks.length ? 'nenhum link ativo' : 'nenhum link criado ainda'}</li>`}</ul>
+      ${inactiveLinksHtml}
       <form class="inline" method="post" action="/admin/signup-links">
         <label class="muted">usos <input type="number" name="max_uses" value="1" min="1" style="width:56px"></label>
         <label class="muted">validade (h) <input type="number" name="expires_hours" value="24" min="1" style="width:64px"></label>
