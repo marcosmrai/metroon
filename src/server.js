@@ -1096,8 +1096,8 @@ router.get('/avatar/:email', (ctx) => {
   ctx.body = createReadStream(filePath);
 });
 
-// The full agorae directory (everyone allowed through metroon, name +
-// email) — lets praxis.md offer an autocomplete when adding a project/kb
+// The full agorae directory (everyone allowed through metroon, name,
+// email and photo URL) — lets praxis.md offer an autocomplete when adding a project/kb
 // member instead of asking an admin to type someone's email from memory
 // (see praxis.md's app/main.py, GET /api/directory). Reuses the same
 // shared secret as the profile-sync calls that go the other direction
@@ -1108,7 +1108,11 @@ router.get('/internal/directory', (ctx) => {
   if (!secret || ctx.get('x-internal-secret') !== secret) { ctx.status = 401; return; }
   const emails = new Set([adminEmailLower, ...allowlist.list()]);
   ctx.type = 'json';
-  ctx.body = [...emails].map((email) => ({ email, name: displayName(email, { profiles, signups }) }));
+  ctx.body = [...emails].map((email) => ({
+    email,
+    name: displayName(email, { profiles, signups }),
+    picture: profiles.get(email)?.avatarExt ? `${ISSUER}/avatar/${encodeURIComponent(email)}` : null,
+  }));
 });
 
 router.get('/admin', (ctx) => {
