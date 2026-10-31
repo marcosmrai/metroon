@@ -108,9 +108,16 @@ faz nada silenciosamente se sua variável não estiver definida.
   pediu `/login`.
 - `GET /admin` — travado só em `metroon.session` batendo com
   `ADMIN_EMAIL` (senão redireciona pra `/login`). Formulários HTML simples
-  adicionam/removem e-mails da allowlist.
+  adicionam/removem e-mails da allowlist. Cada pessoa aparece com foto,
+  nome (o do perfil, ou o do pedido de cadastro) e usuário Matrix.
+- `GET /admin/people/:email` — a página de uma pessoa (mesma trava de
+  `/admin`): desde quando está na allowlist, usuário Matrix, perfil,
+  pedidos de cadastro, IP da VPN, pontes em uso e liberação do double
+  puppeting. Só lê; o botão de remover é o mesmo de `/admin`.
 - A allowlist em si fica em `allowlist.enc`, criptografada AES-256-GCM sob
-  `ALLOWLIST_KEY` — nunca em texto puro.
+  `ALLOWLIST_KEY` — nunca em texto puro. Além dos e-mails, guarda o usuário
+  Matrix de cada um e a data em que entrou (e-mails anteriores a isso ficam
+  sem data).
 
 ### O terminal de perfil
 

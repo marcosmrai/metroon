@@ -59,6 +59,15 @@ p { line-height: 1.5; color: var(--on-surface-variant); }
 .app-list a { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; text-decoration: none; color: var(--on-surface); font-weight: 500; }
 .app-list a:hover { background: var(--primary-container); color: var(--on-primary-container); }
 ul.allowlist li { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.person-row { gap: 12px; }
+.person-link { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; color: inherit; text-decoration: none; }
+.person-link:hover strong { color: var(--primary); }
+.person-text { display: flex; flex-direction: column; min-width: 0; }
+.person-text .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avatar-preview.avatar-xs, .avatar-placeholder.avatar-xs { width: 32px; height: 32px; font-size: 32px !important; }
+.fields { display: flex; flex-direction: column; gap: 10px; }
+.field { display: grid; grid-template-columns: 140px 1fr; gap: 12px; align-items: baseline; }
+.field > span:last-child { min-width: 0; overflow-wrap: anywhere; }
 ul.allowlist button { background: transparent; border: 1px solid var(--border); border-radius: 8px; padding: 4px 12px; font-size: 12px; color: var(--on-surface-variant); cursor: pointer; }
 form.inline { display: flex; gap: 8px; margin-top: 8px; }
 input[type=email] { flex: 1; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--on-surface); font-size: 14px; }

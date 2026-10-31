@@ -17,6 +17,7 @@ import { USERNAME_HINT, checkUsername, suggestFromEmail } from './usernames.js';
 import { WireguardPeers, isValidWireguardPublicKey, syncPeerToHost } from './wireguard.js';
 import { BridgePool } from './bridge-pool.js';
 import { BridgeReleases, releaseStatus, slotOfIp } from './releases.js';
+import { displayName, personDetails } from './people.js';
 
 // The literal command each bridge type's bot understands to kick off its own
 // login flow — sent by hand in the bot's own chat, not automated by metroon
@@ -266,14 +267,87 @@ function renderProfile(ctx) {
   `);
 }
 
+function avatarHtml(email, cls) {
+  return profiles.get(email)?.avatarExt
+    ? `<img class="avatar-preview ${cls}" src="/avatar/${encodeURIComponent(email)}" alt="">`
+    : `<span class="material-symbols-outlined avatar-placeholder ${cls}">account_circle</span>`;
+}
+
+const fmtDate = (iso) => (iso ? new Date(iso).toLocaleString('pt-BR') : null);
+
+// One person's page under /admin: who they are and every place metroon has
+// a record of them, so the admin doesn't have to cross the cards by email.
+function renderPerson(ctx, email) {
+  const p = personDetails(email, {
+    allowlist, profiles, signups, peers: wireguardPeers, pool: bridgePool, releases: bridgeReleases, adminEmail: ADMIN_EMAIL,
+  });
+  const requestStatus = { pending: 'pendente', approved: 'aprovado', rejected: 'rejeitado' };
+  const releaseLabel = {
+    released: `liberadas ${fmtDate(p.bridges?.releasedAt) || ''}`,
+    pending: 'aguardando liberação (playbooks/liberar-pontes.yml)',
+    blocked: 'bloqueadas: sem usuário Matrix definido',
+  };
+  const field = (label, value) => `<div class="field"><span class="muted">${label}</span><span>${value}</span></div>`;
+  ctx.type = 'html';
+  ctx.body = layout(p.name || p.email, `
+    <a class="btn-outline" href="/admin" style="margin-bottom:16px">← allowlist</a>
+    <div class="card">
+      <div class="profile-summary">
+        ${avatarHtml(p.email, '')}
+        <div>
+          <h1 style="margin:0">${p.name ? escapeHtml(p.name) : escapeHtml(p.email)}</h1>
+          <p class="muted" style="margin:4px 0 0">${escapeHtml(p.email)}</p>
+        </div>
+      </div>
+      <div class="fields">
+        ${field('Acesso', p.isAdmin ? 'administrador (sempre permitido)' : p.allowed ? `na allowlist${p.addedAt ? ` desde ${fmtDate(p.addedAt)}` : ''}` : '<strong>fora da allowlist</strong>')}
+        ${field('Usuário Matrix', p.username ? `<code>@${escapeHtml(p.username)}:${MATRIX_DOMAIN}</code>` : 'não definido')}
+        ${field('Perfil', p.profileUpdatedAt ? `atualizado em ${fmtDate(p.profileUpdatedAt)}${p.hasAvatar ? ', com foto' : ', sem foto'}` : 'nunca editado')}
+      </div>
+    </div>
+    <div class="card">
+      <h2>Cadastro</h2>
+      ${p.requests.length ? `<ul class="allowlist">${p.requests.map((r) => `
+        <li><span><strong>${escapeHtml(r.name)}</strong> (${escapeHtml(r.username)}) <span class="muted">pedido em ${fmtDate(r.createdAt)}</span></span>
+          <span class="badge${r.status === 'approved' ? ' badge-success' : ''}">${requestStatus[r.status] || escapeHtml(r.status)}</span></li>`).join('')}</ul>`
+        : '<p class="muted">Sem pedido de cadastro: entrou adicionado direto pela allowlist.</p>'}
+    </div>
+    <div class="card">
+      <h2>VPN e pontes (propylaia)</h2>
+      ${p.vpn ? `<div class="fields">
+        ${field('IP na VPN', `<code>${escapeHtml(p.vpn.ip)}</code>${p.vpn.hasKey ? '' : ' <span class="muted">(chave pública ainda não enviada)</span>'}`)}
+        ${field('Slot', `<code>${p.bridges.slot}</code>`)}
+        ${field('Pontes em uso', p.bridges.claimed.length ? p.bridges.claimed.map(escapeHtml).join(', ') : 'nenhuma')}
+        ${field('Double puppeting', releaseLabel[p.bridges.release])}
+      </div>` : '<p class="muted">Ainda não abriu a propylaia (sem IP reservado).</p>'}
+    </div>
+    ${p.allowed && !p.isAdmin ? `
+    <form method="post" action="/admin/remove" onsubmit="return confirm(${escapeHtml(JSON.stringify(`Remover ${p.email} da allowlist?`))})">
+      <input type="hidden" name="email" value="${escapeHtml(p.email)}">
+      <button type="submit" class="btn-outline"><span class="material-symbols-outlined">person_remove</span> Remover da allowlist</button>
+    </form>` : ''}
+  `);
+}
+
 function renderAdmin(ctx) {
-  const rows = allowlist.list().map((email) => `
-    <li>${escapeHtml(email)} <span class="muted">${allowlist.usernameOf(email) ? `@${escapeHtml(allowlist.usernameOf(email))}` : 'sem usuário definido'}</span>
-      <form method="post" action="/admin/remove" style="display:inline">
+  const rows = allowlist.list().map((email) => {
+    const name = displayName(email, { profiles, signups });
+    const username = allowlist.usernameOf(email);
+    return `
+    <li class="person-row">
+      <a class="person-link" href="/admin/people/${encodeURIComponent(email)}">
+        ${avatarHtml(email, 'avatar-xs')}
+        <span class="person-text">
+          <strong>${name ? escapeHtml(name) : '<span class="muted">sem nome</span>'}</strong>
+          <span class="muted">${username ? `@${escapeHtml(username)}` : 'sem usuário definido'} · ${escapeHtml(email)}</span>
+        </span>
+      </a>
+      <form method="post" action="/admin/remove" style="display:inline" onsubmit="return confirm(${escapeHtml(JSON.stringify(`Remover ${email} da allowlist?`))})">
         <input type="hidden" name="email" value="${escapeHtml(email)}">
         <button type="submit">remover</button>
       </form>
-    </li>`).join('');
+    </li>`;
+  }).join('');
 
   const pendingRows = signups.listRequests('pending').map((req) => `
     <li>
@@ -1022,7 +1096,7 @@ router.get('/internal/directory', (ctx) => {
   if (!secret || ctx.get('x-internal-secret') !== secret) { ctx.status = 401; return; }
   const emails = new Set([adminEmailLower, ...allowlist.list()]);
   ctx.type = 'json';
-  ctx.body = [...emails].map((email) => ({ email, name: profiles.get(email)?.name || null }));
+  ctx.body = [...emails].map((email) => ({ email, name: displayName(email, { profiles, signups }) }));
 });
 
 router.get('/admin', (ctx) => {
@@ -1031,6 +1105,18 @@ router.get('/admin', (ctx) => {
     return;
   }
   renderAdmin(ctx);
+});
+
+router.get('/admin/people/:email', (ctx) => {
+  if (!isAdminSession(ctx)) {
+    ctx.redirect(`/login?next=${encodeURIComponent(ctx.path)}`);
+    return;
+  }
+  const email = ctx.params.email.toLowerCase();
+  const known = email === adminEmailLower || allowlist.has(email) || profiles.get(email)
+    || signups.listRequests().some((r) => r.email.toLowerCase() === email);
+  if (!known) { ctx.status = 404; return; }
+  renderPerson(ctx, email);
 });
 
 router.get('/google/callback', async (ctx) => {

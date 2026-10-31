@@ -11,7 +11,9 @@ import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 // as the `preferred_username` claim. The map is kept apart from the list on
 // purpose — the admin has a username without being "on" the list — and a
 // username stays reserved after its email is removed, because the Matrix
-// account it named still exists.
+// account it named still exists. When each email was added is kept too (a
+// third map), so the admin page can say since when someone has access; emails
+// added before this was recorded simply have no date.
 export class Allowlist {
   constructor(path, keyHex) {
     this.path = path;
@@ -21,6 +23,7 @@ export class Allowlist {
     }
     this.emails = new Set();
     this.usernames = new Map();
+    this.addedAt = new Map();
     this.loadedMtime = 0;
     this._load();
   }
@@ -44,6 +47,7 @@ export class Allowlist {
     const emails = Array.isArray(parsed) ? parsed : parsed.emails;
     this.emails = new Set(emails);
     this.usernames = new Map(Object.entries(Array.isArray(parsed) ? {} : parsed.usernames || {}));
+    this.addedAt = new Map(Object.entries(Array.isArray(parsed) ? {} : parsed.addedAt || {}));
   }
 
   _save() {
@@ -52,6 +56,7 @@ export class Allowlist {
     const data = Buffer.concat([cipher.update(JSON.stringify({
       emails: [...this.emails],
       usernames: Object.fromEntries(this.usernames),
+      addedAt: Object.fromEntries(this.addedAt),
     })), cipher.final()]);
     const tag = cipher.getAuthTag();
     writeFileSync(this.path, JSON.stringify({
@@ -69,19 +74,28 @@ export class Allowlist {
 
   add(email) {
     this._refresh();
-    this.emails.add(email.toLowerCase());
+    const key = email.toLowerCase();
+    if (!this.emails.has(key)) this.addedAt.set(key, new Date().toISOString());
+    this.emails.add(key);
     this._save();
   }
 
   remove(email) {
     this._refresh();
     this.emails.delete(email.toLowerCase());
+    this.addedAt.delete(email.toLowerCase());
     this._save();
   }
 
   list() {
     this._refresh();
     return [...this.emails].sort();
+  }
+
+  // ISO timestamp, or null for an email added before dates were recorded.
+  addedOn(email) {
+    this._refresh();
+    return this.addedAt.get(email.toLowerCase()) || null;
   }
 
   usernameOf(email) {
