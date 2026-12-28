@@ -69,6 +69,12 @@ const provider = new Provider(ISSUER, {
     devInteractions: { enabled: false },
   },
   async findAccount(ctx, id) {
+    // Checked here, not only at login: oidc-provider reuses its own session
+    // and grant without a new interaction, so without this a person removed
+    // from the allowlist kept signing in to every client until that session
+    // expired. An unknown account makes the provider ask for a fresh login
+    // (which the interaction route then refuses) and fails token/userinfo.
+    if (!isAllowed(String(id || '').toLowerCase())) return undefined;
     return {
       accountId: id,
       async claims() {

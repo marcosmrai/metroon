@@ -13,6 +13,10 @@ function usernameFor(email) {
   return email.split('@')[0].toLowerCase();
 }
 
+export function sameEmail(a, b) {
+  return !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
 export async function syncForgejoProfile({ email, name, avatar }) {
   if (!FORGEJO_URL || !FORGEJO_ADMIN_USERNAME || !FORGEJO_ADMIN_PASSWORD) return;
   const username = usernameFor(email);
@@ -22,6 +26,13 @@ export async function syncForgejoProfile({ email, name, avatar }) {
     });
     if (checkRes.status === 404) return; // no Forgejo account for this email yet
     if (!checkRes.ok) throw new Error(`user lookup failed: ${checkRes.status}`);
+    // Two emails can share a local part (alice@unicamp.br, alice@gmail.com):
+    // only ever edit the account that really belongs to this email.
+    const account = await checkRes.json();
+    if (!sameEmail(account.email, email)) {
+      console.warn(`forgejo profile sync: ${username} belongs to another email, not updated`);
+      return;
+    }
 
     // /user/settings (not /admin/users/{username}) deliberately — the admin
     // edit-user endpoint's login_name/source_id are REQUIRED fields on that
