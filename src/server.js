@@ -16,6 +16,7 @@ import { SignupRequests } from './signup.js';
 import { USERNAME_HINT, checkUsername, suggestFromEmail } from './usernames.js';
 import { WireguardPeers, isValidWireguardPublicKey, syncPeerToHost } from './wireguard.js';
 import { BridgePool } from './bridge-pool.js';
+import { googleEmailVerified, isSameOrigin, safeNext, secretMatches } from './request-guards.js';
 import { BridgeReleases, releaseStatus, slotOfIp } from './releases.js';
 import { displayName, personDetails } from './people.js';
 
@@ -122,6 +123,17 @@ const router = new Router();
 // caused the bodyparser 499 bug (see the comment near the bottom).
 router.use((ctx, next) => {
   console.log(`${ctx.method} ${ctx.path} session=${sessionEmail(ctx) || 'none'}`);
+  return next();
+});
+
+// Every POST here is a browser form acting on the signed-in person's
+// session: refuse one posted from another origin (see isSameOrigin).
+router.use((ctx, next) => {
+  if (ctx.method === 'POST' && !isSameOrigin(ISSUER, ctx.get('origin'), ctx.get('referer'))) {
+    ctx.status = 403;
+    ctx.body = 'Cross-site request refused.';
+    return undefined;
+  }
   return next();
 });
 
@@ -907,7 +919,9 @@ router.get('/propylaia/bridge-qr/:bridgeType', async (ctx) => {
 router.get('/api/bridge-pool/:bridgeType', async (ctx) => {
   const token = (ctx.get('authorization') || '').replace(/^Bearer\s+/i, '').trim();
   const email = token && wireguardPeers.findByApiToken(token);
-  if (!email) { ctx.status = 401; ctx.type = 'json'; ctx.body = { error: 'invalid or missing token' }; return; }
+  // the token outlives allowlist membership; someone removed must not keep
+  // pulling appservice credentials with it
+  if (!email || !isAllowed(email)) { ctx.status = 401; ctx.type = 'json'; ctx.body = { error: 'invalid or missing token' }; return; }
   const bridgeType = ctx.params.bridgeType;
   if (!bridgePool.bridgeTypes().includes(bridgeType)) {
     ctx.status = 404;
@@ -979,7 +993,7 @@ router.get('/api/bridge-pool/:bridgeType', async (ctx) => {
 // in" (no repeated Google prompts per app).
 router.get('/login', (ctx) => {
   const state = crypto.randomBytes(16).toString('hex');
-  const next = typeof ctx.query.next === 'string' && ctx.query.next.startsWith('/') ? ctx.query.next : '/';
+  const next = safeNext(ctx.query.next);
   setPending(ctx, { kind: 'login', state, next });
   ctx.redirect(googleAuthUrl({ clientId: GOOGLE_CLIENT_ID, redirectUri: GOOGLE_REDIRECT_URI, state }));
 });
@@ -1110,8 +1124,11 @@ router.get('/avatar/:email', (ctx) => {
 // (metroon → praxis.md); it's the one trust boundary between the two, not
 // specific to either direction.
 router.get('/internal/directory', (ctx) => {
+  // Only for praxis over the internal Docker network: anything that came
+  // through Traefik (the public entrance) carries X-Forwarded-For.
+  if (ctx.get('x-forwarded-for')) { ctx.status = 404; return; }
   const secret = process.env.PRAXIS_INTERNAL_SYNC_SECRET;
-  if (!secret || ctx.get('x-internal-secret') !== secret) { ctx.status = 401; return; }
+  if (!secretMatches(secret, ctx.get('x-internal-secret'))) { ctx.status = 401; return; }
   const emails = new Set([adminEmailLower, ...allowlist.list()]);
   ctx.type = 'json';
   ctx.body = [...emails].map((email) => ({
@@ -1157,6 +1174,11 @@ router.get('/google/callback', async (ctx) => {
     code: ctx.query.code,
   });
   const email = (userinfo.email || '').toLowerCase();
+  if (!googleEmailVerified(userinfo)) {
+    ctx.status = 403;
+    ctx.body = 'Esta conta Google não tem o e-mail verificado — verifique-o no Google e tente de novo.';
+    return;
+  }
 
   // Signing in through a signup link is deliberately never enough on its
   // own to reach the allowlist check below — it only proves the Google
